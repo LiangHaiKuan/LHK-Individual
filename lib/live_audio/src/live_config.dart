@@ -18,6 +18,9 @@ class LiveConfig {
   String liveMode;
 
   /// 轮询间隔毫秒。
+  ///
+  /// 发送端每 5 秒落一片，所以 1500ms 轮询足够及时发现新片，
+  /// 又不会把发送端刷得太频繁。
   int pollMs;
 
   /// 播放增益（1.0 = 原始，>1.0 = 放大）。手机音量满还不够响时用。
@@ -28,7 +31,7 @@ class LiveConfig {
     this.port = 47803,
     this.xorKey = 'lhklhklhk',
     this.liveMode = 'enc',
-    this.pollMs = 400,
+    this.pollMs = 1500,
     this.gain = 1.0,
   });
 
@@ -46,7 +49,7 @@ class LiveConfig {
         port: (j['port'] as num?)?.toInt() ?? 47803,
         xorKey: (j['xorKey'] as String?) ?? 'lhklhklhk',
         liveMode: (j['liveMode'] as String?) ?? 'enc',
-        pollMs: (j['pollMs'] as num?)?.toInt() ?? 400,
+        pollMs: (j['pollMs'] as num?)?.toInt() ?? 1500,
         gain: (j['gain'] as num?)?.toDouble() ?? 1.0,
       );
 }

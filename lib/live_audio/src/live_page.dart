@@ -152,7 +152,7 @@ class _LivePageState extends State<LivePage> {
       case LiveState.idle:
         return '已停止';
       case LiveState.connecting:
-        return '等待音频...';
+        return '等待第一片...\n（发送端每 5 秒切一片，最多等 5 秒）';
       case LiveState.playing:
         return _soundOn ? '正在收听' : '正在接收（已静音）';
       case LiveState.error:

@@ -83,7 +83,7 @@ class LiveEngine {
     required this.api,
     this.xorKey = kXorKey,
     this.mode = 'enc',
-    this.pollMs = 400,
+    this.pollMs = 1500,
     this.gain = 1.0,
   });
 
@@ -121,6 +121,9 @@ class LiveEngine {
   /// 处理过的片名。
   final Set<String> _seen = {};
 
+  /// 是否已完成首次列表初始化（用于跳过历史切片）。
+  bool _bootstrapped = false;
+
   /// 已下好、等备播槽空出来的片。
   final Queue<({File file, String name})> _queue = Queue();
 
@@ -148,6 +151,7 @@ class LiveEngine {
     _seen.clear();
     _queue.clear();
     _handoffRunning = false;
+    _bootstrapped = false;
     playedCount = 0;
     _emit(LiveState.connecting);
 
@@ -207,6 +211,21 @@ class LiveEngine {
       if (list.isEmpty) {
         if (_state != LiveState.connecting) _emit(LiveState.connecting);
         return;
+      }
+
+      // ★ 首次进入：发送端列表里可能堆着 20 片历史切片（100 秒）。
+      //   全下会白等好几秒、白占磁盘，所以只从**最新 2 片**开始，
+      //   之后每轮只处理真正新出现的片。
+      if (!_bootstrapped) {
+        _bootstrapped = true;
+        // 只在历史超过 2 片时裁掉旧的
+        if (list.length > 2) {
+          for (final old in list.sublist(0, list.length - 2)) {
+            _seen.add(old.name); // 标记为已处理，不再下载
+          }
+        }
+        debugPrint('[LiveEngine] 首次进入，跳过 ${list.length > 2 ? list.length - 2 : 0} 片历史，'
+            '从最近 2 片开始');
       }
 
       // 按时间顺序处理新片
@@ -321,10 +340,10 @@ class LiveEngine {
         await _waitComplete(act);
         if (_stopped || _generation != gen) break;
 
-        // 备播槽没准备好 → 最多等 1.2 秒（下载落后期）
+        // 备播槽没准备好 → 最多等 3 秒（5 秒片下载+解密的合理上限）
         final sb = _standby;
         var waited = 0;
-        while (!sb.ready && waited < 1200 && !_stopped && _generation == gen) {
+        while (!sb.ready && waited < 3000 && !_stopped && _generation == gen) {
           await Future.delayed(const Duration(milliseconds: 40));
           waited += 40;
           _tryPlay(); // 队列里有货就赶紧塞进去
