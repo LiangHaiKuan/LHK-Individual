@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'live_audio/live_audio.dart';
 import 'scan_input/scan_input.dart';
 
 void main() {
@@ -52,6 +53,8 @@ class _HomePageState extends State<HomePage> {
     // 启动时恢复扫码配置与黑白名单（黑箱子内部状态）。
     ScanInput.config.load();
     ScanInput.codeLists.load();
+    // 恢复实时音频模块的配置（上次连过的发送端 IP 等）。
+    LiveAudio.config.load();
   }
 
   @override
@@ -67,6 +70,17 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     setState(() => _scanCodes = codes);
     debugPrint('[扫码模块] 返回 ${codes.length} 行：\n${codes.join('\n')}');
+  }
+
+  /// 黑箱子调用点：连接发送端 → 选「实时听 / 完整录音」。
+  Future<void> _openLiveAudio() async {
+    await LiveAudio.config.load();
+    if (!mounted) return;
+    final host = await LiveAudio.connect(context);
+    if (host == null) return;
+    debugPrint('[实时音频] 已连接 ${host.ip}:${host.port}');
+    if (!mounted) return;
+    await LiveAudio.openMenu(context, host);
   }
 
   @override
@@ -107,6 +121,24 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 8),
               const Text('扫码个数设为 1 时，扫到即自动返回一行',
+                  style: TextStyle(fontSize: 12, color: Colors.grey)),
+
+              const SizedBox(height: 20),
+
+              // ★ 实时音频入口（对接发送端：实时听 / 完整录音）
+              FilledButton.icon(
+                icon: const Icon(Icons.mic, size: 22),
+                label: const Text('实时音频', style: TextStyle(fontSize: 18)),
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 28, vertical: 14),
+                  backgroundColor: Colors.deepPurple,
+                ),
+                onPressed: _openLiveAudio,
+              ),
+              const SizedBox(height: 8),
+              const Text('自动扫描局域网发送端 · 5 秒切片实时听 / 完整录音下载',
+                  textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12, color: Colors.grey)),
 
               // 扫码返回的结果（一行一个码）

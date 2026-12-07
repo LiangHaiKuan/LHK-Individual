@@ -1,0 +1,114 @@
+import 'dart:typed_data';
+
+import 'protocol.dart';
+
+/// 构造 44 字节标准 WAV 头（与发送端 `segwriter.py: wav_header()` 一致）。
+///
+/// ```python
+/// struct.pack("<4sI4s4sIHHIIHH4sI",
+///             b"RIFF", 36 + data_bytes, b"WAVE",
+///             b"fmt ", 16, 1, ch, sr, byte_rate, block_align, bits,
+///             b"data", data_bytes)
+/// ```
+Uint8List wavHeader(
+  int dataBytes, {
+  int sr = kSampleRate,
+  int ch = kChannels,
+  int bits = 16,
+}) {
+  final blockAlign = ch * bits ~/ 8;
+  final byteRate = sr * blockAlign;
+  final b = ByteData(44);
+
+  b.setUint8(0, 0x52); // R
+  b.setUint8(1, 0x49); // I
+  b.setUint8(2, 0x46); // F
+  b.setUint8(3, 0x46); // F
+  b.setUint32(4, 36 + dataBytes, Endian.little);
+
+  b.setUint8(8, 0x57); // W
+  b.setUint8(9, 0x41); // A
+  b.setUint8(10, 0x56); // V
+  b.setUint8(11, 0x45); // E
+
+  b.setUint8(12, 0x66); // f
+  b.setUint8(13, 0x6D); // m
+  b.setUint8(14, 0x74); // t
+  b.setUint8(15, 0x20); // (空格)
+  b.setUint32(16, 16, Endian.little); // fmt 块长度
+  b.setUint16(20, 1, Endian.little); // PCM
+  b.setUint16(22, ch, Endian.little);
+  b.setUint32(24, sr, Endian.little);
+  b.setUint32(28, byteRate, Endian.little);
+  b.setUint16(32, blockAlign, Endian.little);
+  b.setUint16(34, bits, Endian.little);
+
+  b.setUint8(36, 0x64); // d
+  b.setUint8(37, 0x61); // a
+  b.setUint8(38, 0x74); // t
+  b.setUint8(39, 0x61); // a
+  b.setUint32(40, dataBytes, Endian.little);
+
+  return b.buffer.asUint8List();
+}
+
+/// 判断一段字节是不是以 RIFF 开头（即看起来像 WAV）。
+bool looksLikeWav(Uint8List d) {
+  if (d.length < 12) return false;
+  return d[0] == 0x52 && d[1] == 0x49 && d[2] == 0x46 && d[3] == 0x46;
+}
+
+/// 从 WAV 头里读 `data` 块声明的长度；读不到返回 null。
+int? wavDataLength(Uint8List d) {
+  if (d.length < 44) return null;
+  final b = ByteData.sublistView(d, 0, 44);
+  final riffSize = b.getUint32(4, Endian.little);
+  final dataSize = b.getUint32(40, Endian.little);
+  // 头里声明的总长应该比实际文件小 8（RIFF 规矩），差太多就是头不可信
+  if (riffSize + 8 > d.length + 16) return null;
+  return dataSize;
+}
+
+/// 修复一段 WAV：头可信就按头截断，头不可信就用实际 PCM 长度重算头。
+///
+/// 对齐发送端 `http_file.py: _fix_wav()` 的思路，但更宽松：
+/// 手机端只是播放，只要能拿到一段长度自洽的 WAV 就能出声。
+///
+/// 返回 null 表示这段数据没有可用音频。
+Uint8List? fixWav(Uint8List d, {int sr = kSampleRate}) {
+  if (d.isEmpty) return null;
+
+  Uint8List pcm;
+  if (looksLikeWav(d)) {
+    final declared = wavDataLength(d);
+    final available = d.length - kWavHeaderSize;
+    if (declared != null && declared > 0 && declared <= available + 1) {
+      // 头可信：按声明长度截断（文件可能还在增长，后面是多余字节）
+      final end = kWavHeaderSize + declared.clamp(0, available);
+      pcm = Uint8List.sublistView(d, kWavHeaderSize, end);
+    } else {
+      // 头不可信（长度对不上）：44 字节之后全当 PCM，重算头
+      pcm = Uint8List.sublistView(d, kWavHeaderSize);
+    }
+  } else {
+    // 根本没有头：整段当 PCM
+    pcm = d;
+  }
+
+  // 16bit 单声道，奇数长度末尾要丢掉半字节，否则播放器报错
+  if (pcm.length.isOdd) {
+    pcm = Uint8List.sublistView(pcm, 0, pcm.length - 1);
+  }
+  if (pcm.isEmpty) return null;
+
+  final out = Uint8List(kWavHeaderSize + pcm.length);
+  out.setRange(0, kWavHeaderSize, wavHeader(pcm.length, sr: sr));
+  out.setRange(kWavHeaderSize, out.length, pcm);
+  return out;
+}
+
+/// 估算一段 PCM 的毫秒时长。
+int pcmMs(int bytes, {int sr = kSampleRate}) {
+  if (bytes <= 0) return 0;
+  return (bytes / (sr * 2) * 1000).round();
+}

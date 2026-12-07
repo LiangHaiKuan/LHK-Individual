@@ -38,6 +38,34 @@ jobs:
       - name: 设置 APP 显示名
         run: sed -i 's/android:label="hello_demo"/android:label="你好Demo"/' android/app/src/main/AndroidManifest.xml
 
+      - name: 注入网络权限（局域网扫描 + HTTP 下载必需）
+        run: |
+          python3 - <<'PY'
+          import io, os, re
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = io.open(p, encoding='utf-8').read()
+
+          # 1) 权限：网络 + 明文 HTTP 访问局域网
+          perms = '''
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+              <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+          '''
+          if 'android.permission.INTERNET' not in s:
+              s = s.replace('<application', perms.strip() + '\n\n    <application', 1)
+
+          # 2) usesCleartextTraffic：Android 9+ 默认禁止 http://，发送端是纯 HTTP
+          if 'usesCleartextTraffic' not in s:
+              s = s.replace('<application',
+                            '<application\n        android:usesCleartextTraffic="true"',
+                            1)
+
+          io.open(p, 'w', encoding='utf-8').write(s)
+          print('AndroidManifest 已注入网络权限')
+          print(s[:1200])
+          PY
+
       - name: 拉取依赖
         run: flutter pub get
 
