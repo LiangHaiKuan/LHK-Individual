@@ -445,25 +445,74 @@ class LiveEngine {
 
   // ══════════════════════════ 静态工具 ══════════════════════════
 
-  /// 下载完整录音（`/f/`，服务端已解密）→ 落盘，按**本地时间戳**重命名。
+  /// 下载完整录音 → **手机端解密** → 落盘，按时间戳重命名。
   ///
-  /// 发送端原名形如 `20261207_213045_a1b2c3.wav`；
-  /// 这里改成 `2026-12-07_21-30-45.wav`，好读好排序。
+  /// ## 传输全程密文（硬要求）
+  /// 走 `GET /raw/<name>` 拿**原始密文**，绝不用 `/f/`（那是发送端解好下发的明文）。
+  ///
+  /// ## 解密规则（与发送端 `segwriter.py` 严格对齐）
+  /// ```python
+  /// f.write(xor_bytes(frame, 44 + self._data))   # PCM
+  /// hdr = xor_bytes(wav_header(data), 0)         # 44 字节头
+  /// ```
+  /// 也就是说：**整个文件（头 + PCM）从 offset 0 连续 XOR**。
+  /// 因为 `44 + 已写字数` 正是 PCM 在整个文件里的绝对偏移。
+  ///
+  /// 所以这里只需 `xorBytes(raw, offset: 0)` 一次即可还原整个 WAV。
+  ///
+  /// ## 命名
+  /// 发送端原名是 `随机串_时间戳`（如 `a1b2c3d4_1796652982112`）。
+  /// 这里统一改成 `2026-12-07_21-30-45.wav`（[ts] 优先，取不到用当前时间）。
   static Future<File> downloadFull(
     SenderApi api,
     String name, {
     void Function(int received, int total)? onProgress,
     int? ts,
+    String xorKey = kXorKey,
   }) async {
-    final bytes = await api.downloadFullDecrypted(name, onProgress: onProgress);
+    // 1) 下密文
+    final raw = await api.downloadFullRaw(name, onProgress: onProgress);
+
+    // 2) 本地解密（整个文件从 offset 0）
+    final plain = xorBytes(raw, offset: 0, key: xorKey);
+
+    // 3) 校验 + 修头（防止文件还在写、头长度不自洽）
+    final wav = fixWav(plain) ?? plain;
+
+    // 4) 落盘，用时间戳命名
     final dir = await getApplicationDocumentsDirectory();
     final outDir = Directory('${dir.path}/接收录音');
     if (!await outDir.exists()) await outDir.create(recursive: true);
 
-    final f = File('${outDir.path}/${stampName(ts)}${extOf(name)}');
-    await f.writeAsBytes(bytes, flush: true);
+    final base = stampName(ts ?? tsFromName(name));
+    var f = File('${outDir.path}/$base.wav');
+    // 重名就加序号，不覆盖已有录音
+    var i = 2;
+    while (await f.exists()) {
+      f = File('${outDir.path}/$base($i).wav');
+      i++;
+    }
+    await f.writeAsBytes(wav, flush: true);
     return f;
   }
+}
+
+/// 从发送端文件名里抽出时间戳（毫秒）。
+///
+/// 发送端命名规则见 `paths.rand_name()`：`<随机串>_<毫秒时间戳>`。
+/// 取不到返回 null。
+int? tsFromName(String name) {
+  // 去掉扩展名
+  var s = name;
+  final dot = s.lastIndexOf('.');
+  if (dot > 0) s = s.substring(0, dot);
+  // 取最后一段下划线之后的内容
+  final us = s.lastIndexOf('_');
+  final tail = us >= 0 ? s.substring(us + 1) : s;
+  final n = int.tryParse(tail);
+  // 合理范围校验：2001 年 ~ 2100 年（毫秒）
+  if (n == null || n < 1000000000000 || n > 4102444800000) return null;
+  return n;
 }
 
 /// 时间戳 → 易读文件名（不含扩展名），如 `2026-12-07_21-30-45`。

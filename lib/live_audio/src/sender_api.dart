@@ -253,7 +253,11 @@ class SenderApi {
           {void Function(int, int)? onProgress}) =>
       _download('/f/${Uri.encodeComponent(name)}', onProgress: onProgress);
 
-  /// 下载完整录音的原始密文（`/raw/<name>`），调试用。
+  /// 下载完整录音的**原始密文**（`/raw/<name>`）。
+  ///
+  /// ★ 这是完整录音的**唯一合法路径**：传输全程密文，
+  /// 解密只在本机按固定口令做（`xorBytes(data, offset: 0)`）。
+  /// 不用 `/f/`——那条是发送端解密后下发的明文，违反要求。
   Future<Uint8List> downloadFullRaw(String name,
           {void Function(int, int)? onProgress}) =>
       _download('/raw/${Uri.encodeComponent(name)}', onProgress: onProgress);

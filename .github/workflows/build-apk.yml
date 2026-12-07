@@ -68,6 +68,139 @@ jobs:
           print(s[:1200])
           PY
 
+      - name: 注入文件分享通道（导出录音用）
+        run: |
+          python3 - <<'PY'
+          import io, os
+
+          # 找到 MainActivity（flutter create 生成的包路径）
+          base = 'android/app/src/main/kotlin'
+          target = None
+          for root, dirs, files in os.walk(base):
+              for f in files:
+                  if f == 'MainActivity.kt':
+                      target = os.path.join(root, f)
+                      break
+              if target:
+                  break
+          if not target:
+              # Java 工程兜底
+              for root, dirs, files in os.walk('android/app/src/main/java'):
+                  for f in files:
+                      if f == 'MainActivity.java':
+                          target = os.path.join(root, f)
+                          break
+                  if target:
+                      break
+          print('MainActivity:', target)
+          if not target:
+              raise SystemExit('找不到 MainActivity')
+
+          # 包名来自路径
+          rel = target.replace('android/app/src/main/kotlin/', '').replace('android/app/src/main/java/', '')
+          pkg = os.path.dirname(rel).replace('/', '.')
+          print('package:', pkg)
+
+          kt = '''package %s
+
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+class MainActivity : FlutterActivity() {
+    private val CHANNEL = "rx/exporter"
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "shareFiles") {
+                    try {
+                        val paths = call.argument<List<String>>("paths") ?: emptyList()
+                        val title = call.argument<String>("title") ?: "导出录音"
+                        if (paths.isEmpty()) {
+                            result.error("EMPTY", "没有文件", null)
+                            return@setMethodCallHandler
+                        }
+
+                        val uris = ArrayList<Uri>()
+                        for (p in paths) {
+                            val f = File(p)
+                            if (!f.exists()) continue
+                            val uri = FileProvider.getUriForFile(
+                                this,
+                                "${applicationContext.packageName}.fileprovider",
+                                f
+                            )
+                            uris.add(uri)
+                        }
+                        if (uris.isEmpty()) {
+                            result.error("NOFILE", "文件不存在", null)
+                            return@setMethodCallHandler
+                        }
+
+                        val intent = if (uris.size == 1) {
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "audio/wav"
+                                putExtra(Intent.EXTRA_STREAM, uris[0])
+                            }
+                        } else {
+                            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                type = "audio/wav"
+                                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                            }
+                        }
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        startActivity(Intent.createChooser(intent, title))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SHARE_FAIL", e.message, null)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+}
+''' % pkg
+
+          io.open(target, 'w', encoding='utf-8').write(kt)
+          print('MainActivity 已写入分享通道')
+
+          # FileProvider 配置
+          xml_dir = 'android/app/src/main/res/xml'
+          os.makedirs(xml_dir, exist_ok=True)
+          io.open(os.path.join(xml_dir, 'file_paths.xml'), 'w', encoding='utf-8').write(
+              '<?xml version="1.0" encoding="utf-8"?>\\n'
+              '<paths>\\n'
+              '    <files-path name="files" path="."/>\\n'
+              '    <external-files-path name="ext" path="."/>\\n'
+              '    <cache-path name="cache" path="."/>\\n'
+              '</paths>\\n'
+          )
+
+          # 在 <application> 里注册 provider
+          mp = 'android/app/src/main/AndroidManifest.xml'
+          ms = io.open(mp, encoding='utf-8').read()
+          if 'fileprovider' not in ms.lower():
+              provider = ('\\n        <provider\\n'
+                          '            android:name="androidx.core.content.FileProvider"\\n'
+                          '            android:authorities="${applicationId}.fileprovider"\\n'
+                          '            android:exported="false"\\n'
+                          '            android:grantUriPermissions="true">\\n'
+                          '            <meta-data\\n'
+                          '                android:name="android.support.FILE_PROVIDER_PATHS"\\n'
+                          '                android:resource="@xml/file_paths" />\\n'
+                          '        </provider>\\n')
+              ms = ms.replace('</application>', provider + '    </application>', 1)
+              io.open(mp, 'w', encoding='utf-8').write(ms)
+          print('FileProvider 已注册')
+          PY
+
       - name: 拉取依赖
         run: flutter pub get
 

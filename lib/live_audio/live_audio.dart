@@ -14,7 +14,7 @@ import 'src/wav_util.dart';
 import 'src/xor_codec.dart';
 
 export 'src/live_config.dart' show LiveConfig, LiveConfigStore;
-export 'src/live_engine.dart' show LiveEngine, LiveState;
+export 'src/live_engine.dart' show LiveEngine, LiveState, stampName, tsFromName;
 export 'src/protocol.dart';
 export 'src/sender_api.dart' show RemoteItem, SenderApi, SenderHost;
 export 'src/sender_conf.dart'
@@ -86,11 +86,14 @@ class LiveAudio {
     );
   }
 
-  /// 打开完整录音页（列表 + 下载 + 播放）。
+  /// 打开完整录音页（列表 + 下载 + 播放 + 多选导出）。
   static Future<void> openRecordings(BuildContext context, SenderHost host) {
     return Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => RecordingsPage(api: SenderApi(host)),
+        builder: (_) => RecordingsPage(
+          api: SenderApi(host),
+          xorKey: config.value.xorKey,
+        ),
       ),
     );
   }
