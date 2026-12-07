@@ -6,7 +6,9 @@ import 'src/live_engine.dart';
 import 'src/live_page.dart';
 import 'src/protocol.dart';
 import 'src/recordings_page.dart';
+import 'src/remote_conf_page.dart';
 import 'src/sender_api.dart';
+import 'src/sender_conf.dart';
 import 'src/sender_tcp.dart';
 import 'src/wav_util.dart';
 import 'src/xor_codec.dart';
@@ -15,8 +17,10 @@ export 'src/live_config.dart' show LiveConfig, LiveConfigStore;
 export 'src/live_engine.dart' show LiveEngine, LiveState;
 export 'src/protocol.dart';
 export 'src/sender_api.dart' show RemoteItem, SenderApi, SenderHost;
+export 'src/sender_conf.dart'
+    show RemoteConf, RemoteConfResult, RemoteConfSnapshot, SenderConfApi;
 export 'src/sender_tcp.dart' show SenderTcp;
-export 'src/wav_util.dart' show fixWav, wavHeader;
+export 'src/wav_util.dart' show amplifyWav, fixWav, wavHeader;
 export 'src/xor_codec.dart' show xorBytes, xorInPlace;
 
 /// ═══════════════════════════════════════════════════════════════════
@@ -87,6 +91,15 @@ class LiveAudio {
     return Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => RecordingsPage(api: SenderApi(host)),
+      ),
+    );
+  }
+
+  /// 打开发送端远程配置页（通过 TCP 读写发送端 config.ini）。
+  static Future<void> openRemoteConf(BuildContext context, SenderHost host) {
+    return Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => RemoteConfPage(host: host),
       ),
     );
   }

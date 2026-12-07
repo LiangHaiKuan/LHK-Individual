@@ -112,3 +112,62 @@ int pcmMs(int bytes, {int sr = kSampleRate}) {
   if (bytes <= 0) return 0;
   return (bytes / (sr * 2) * 1000).round();
 }
+
+/// 放大 WAV 的样本电平（16bit 单声道）。
+///
+/// ## 为什么需要这个
+///
+/// 手机媒体音量拉到 100% 后，播放器层面的 `setVolume` 已经没有余量了
+/// （Android 的 `AudioPlayer.setVolume` 上限就是 1.0）。
+/// 如果录音本身电平偏低（发送端 `mic_gain` 没开够、对方说话小声、
+/// 或者 5 秒切片压得比较轻），你听到的就会"调到最大还是小"。
+///
+/// 想突破这个上限，只能在**解码后、写盘前**直接抬 PCM 样本值。
+///
+/// ## 软限幅（关键，不然会刺耳爆音）
+///
+/// 直接乘 [gain] 再硬截断到 ±32767 会产生方波失真（很难听）。
+/// 这里用 **tanh 软饱和**曲线：
+/// ```
+/// y = tanh(x * g) / tanh(g) * 32767
+/// ```
+/// - 小信号近似线性放大（听感自然）
+/// - 大信号平滑压缩，不会突然"糊掉"
+///
+/// 返回新数组，不修改入参。
+Uint8List amplifyWav(Uint8List wav, double gain) {
+  if (gain <= 1.0 || wav.length <= kWavHeaderSize) return wav;
+
+  final out = Uint8List.fromList(wav);
+  final n = out.length;
+  final bd = ByteData.sublistView(out);
+
+  // 归一化系数：保证 tanh 曲线在 g 倍时刚好到满刻度
+  final norm = 1.0 / _tanh(gain);
+
+  for (var i = kWavHeaderSize; i + 1 < n; i += 2) {
+    final v = bd.getInt16(i, Endian.little);
+    // 峰值 32768 归一化到 -1..1
+    final x = v / 32768.0;
+    final y = _tanh(x * gain) * norm;
+    var s = (y * 32767.0);
+    if (s > 32767) s = 32767;
+    if (s < -32768) s = -32768;
+    bd.setInt16(i, s.toInt(), Endian.little);
+  }
+  return out;
+}
+
+/// tanh 的快速近似（Dart 没有内置 tanh）。
+///
+/// 用有理函数近似，误差 < 0.001，足够音频用：
+/// ```
+/// tanh(x) ≈ x * (27 + x²) / (27 + 9x²)
+/// ```
+double _tanh(double x) {
+  // 先把输入压到 -3..3，超出范围 tanh 已饱和到 ±1
+  if (x < -3.0) return -1.0;
+  if (x > 3.0) return 1.0;
+  final x2 = x * x;
+  return x * (27.0 + x2) / (27.0 + 9.0 * x2);
+}

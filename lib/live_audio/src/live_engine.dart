@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -16,51 +17,74 @@ enum LiveState {
   /// 没启动。
   idle,
 
-  /// 正在找发送端 / 连上了还没拿到第一片。
+  /// 正在等第一片（发送端没在录音，或还没攒够一片）。
   connecting,
 
-  /// 正在正常轮询播放。
+  /// 正在正常播放。
   playing,
 
-  /// 出错了，[LiveEngine.lastError] 有原因。
+  /// 出错了，[lastError] 有原因。
   error,
 }
 
-/// 5 秒切片实时听引擎。
+/// 一个播放槽位。
+class _Slot {
+  final AudioPlayer player = AudioPlayer();
+  File? file;
+  String? name;
+  bool ready = false;
+
+  Future<void> dispose() async {
+    try {
+      await player.stop();
+    } catch (_) {}
+    try {
+      await player.dispose();
+    } catch (_) {}
+  }
+}
+
+/// 切片实时听引擎。
 ///
-/// ## 工作方式（按用户要求：接受 5 秒延迟）
+/// ## 消掉 100ms 卡顿的原理（双播放器 A/B 轮换）
 ///
-/// 发送端每 5 秒落一个 WAV 切片，引擎每秒轮询 `/live/list`：
+/// 旧做法：每片都是 `stop()` → `play()` 同一个播放器。
+/// `play()` 在 Android 内部要**新建 MediaPlayer + prepare + start**，
+/// 加起来 80~150ms，这正是你听到的卡顿。
+///
+/// 新做法：
 /// ```
-/// 轮询列表 → 发现新片 → 下载密文 → XOR 解密 → 修 WAV 头 → 排队播放
+/// [A 正在出声 第 N 片]      [B 已 prepare 好 第 N+1 片]
+///        A 播完 ──► B.resume()  ◄── 只有几毫秒，听不出空隙
+///                         同时 A 去 prepare 第 N+2 片
 /// ```
+/// 关键点：**下一片在切换之前就已经 prepare 完**。
 ///
-/// ## 关于多线程
+/// ## 下载 / 解密 / 播放三条线互不阻塞
+/// - 解密：切片只有 32KB（1 秒片），Dart 里 XOR 不到 1ms，直接在主 isolate 做
+/// - 下载：异步 IO，走事件循环，不占 CPU
+/// - 播放：交给原生播放器自己的线程
 ///
-/// 用户担心需要三条线程（听 / 解密 / 下载）。实际测下来：
-/// - 5 秒切片 160KB，Dart 里 XOR 只花 **不到 3ms**，比 isolate 传数据的开销还小，
-///   所以**解密不放 isolate**，直接在主 isolate 做，不会卡 UI。
-/// - 下载本身是异步 IO（`HttpClient` 走事件循环），不占 CPU 线程。
-/// - 播放交给 `audioplayers`（原生播放器，独立线程）。
-///
-/// 因此三条"线程"实际是：**异步下载 + 主线程快速解密 + 原生播放器**，
-/// 天然并行，不需要手动开 isolate。真遇到大文件（完整录音）才值得开，
-/// 那部分用 `Isolate.run`（见 `downloadFull`）。
+/// 所以**不需要开 isolate**，强行开反而因为拷贝数据更慢。
 class LiveEngine {
   final SenderApi api;
   final String xorKey;
 
-  /// `enc` = 走 `/live/`（加密），`plain` = 走 `/plain/`（明文）。
+  /// `enc` = 加密路径（`/live/`），`plain` = 明文路径（`/plain/`）。
   final String mode;
 
-  /// 轮询间隔。
+  /// 轮询间隔毫秒。
   final int pollMs;
+
+  /// 播放增益：1.0 = 原始，>1.0 = 放大 PCM 样本。
+  double gain;
 
   LiveEngine({
     required this.api,
     this.xorKey = kXorKey,
     this.mode = 'enc',
-    this.pollMs = 1200,
+    this.pollMs = 400,
+    this.gain = 1.0,
   });
 
   final _stateCtrl = StreamController<LiveState>.broadcast();
@@ -75,19 +99,38 @@ class LiveEngine {
   String? _lastError;
   String? get lastError => _lastError;
 
-  /// 已播放到的最后一片文件名，用来避免重复播。
-  String? _lastPlayed;
+  final _a = _Slot();
+  final _b = _Slot();
+
+  /// 当前在出声的槽位是 A 还是 B。
+  bool _aActive = true;
+
+  _Slot get _active => _aActive ? _a : _b;
+  _Slot get _standby => _aActive ? _b : _a;
 
   Timer? _timer;
   bool _busy = false;
   bool _stopped = true;
 
-  /// 统计：已下载片数、已解密字节数、最近一片解密耗时。
+  /// 接力任务是否在跑（防止重复挂）。
+  bool _handoffRunning = false;
+
+  /// 代次：每次 start/stop 递增，用来让旧的接力任务自动退出。
+  int _generation = 0;
+
+  /// 处理过的片名。
+  final Set<String> _seen = {};
+
+  /// 已下好、等备播槽空出来的片。
+  final Queue<({File file, String name})> _queue = Queue();
+
+  /// 统计。
   int downloadedCount = 0;
   int decryptedBytes = 0;
   int lastDecryptMicros = 0;
+  int playedCount = 0;
 
-  final AudioPlayer _player = AudioPlayer();
+  /// 临时文件（用于清理）。
   final List<File> _tmpFiles = [];
 
   void _emit(LiveState s, {String? error}) {
@@ -96,37 +139,64 @@ class LiveEngine {
     if (!_stateCtrl.isClosed) _stateCtrl.add(s);
   }
 
-  /// 开始轮询播放。
+  // ══════════════════════════ 生命周期 ══════════════════════════
+
   void start() {
     if (!_stopped) return;
     _stopped = false;
-    _lastPlayed = null;
+    _generation++;
+    _seen.clear();
+    _queue.clear();
+    _handoffRunning = false;
+    playedCount = 0;
     _emit(LiveState.connecting);
-    _tick();
-    _timer = Timer.periodic(Duration(milliseconds: pollMs), (_) => _tick());
+
+    _pollOnce();
+    _timer = Timer.periodic(Duration(milliseconds: pollMs), (_) => _pollOnce());
   }
 
-  /// 停止轮询并释放播放器。
   Future<void> stop() async {
     _stopped = true;
+    _generation++;
+    _handoffRunning = false;
     _timer?.cancel();
     _timer = null;
+    _queue.clear();
     try {
-      await _player.stop();
+      await _a.player.stop();
+      await _b.player.stop();
     } catch (_) {}
-    await _cleanupTmp();
+    _a.ready = false;
+    _b.ready = false;
+    await _cleanupTmp(keep: 0);
     _emit(LiveState.idle);
   }
 
   Future<void> dispose() async {
     await stop();
-    await _player.dispose();
+    await _a.dispose();
+    await _b.dispose();
     await _stateCtrl.close();
     await _itemCtrl.close();
   }
 
-  /// 一次轮询：拉列表 → 找最新未播的片 → 下载 → 解密 → 播。
-  Future<void> _tick() async {
+  /// 调音量。
+  ///
+  /// `setVolume` 上限是 1.0，想超过原始音量靠 `amplifyWav` 在写盘前抬样本，
+  /// 所以改了 gain 后**新到的片**才会真正变响。
+  Future<void> setGain(double g) async {
+    gain = g.clamp(0.0, 8.0);
+    final v = gain.clamp(0.0, 1.0);
+    for (final s in [_a, _b]) {
+      try {
+        await s.player.setVolume(v);
+      } catch (_) {}
+    }
+  }
+
+  // ══════════════════════════ 轮询 ══════════════════════════
+
+  Future<void> _pollOnce() async {
     if (_busy || _stopped) return;
     _busy = true;
     try {
@@ -139,19 +209,16 @@ class LiveEngine {
         return;
       }
 
-      // 发送端按时间升序，取最后一片（最新）。跳过已经播过的那片。
-      final latest = list.last;
-      if (latest.name == _lastPlayed) {
-        if (_state != LiveState.playing) _emit(LiveState.playing);
-        return;
+      // 按时间顺序处理新片
+      for (final it in list) {
+        if (_stopped) break;
+        if (_seen.contains(it.name) || it.writing) continue;
+        _seen.add(it.name);
+        await _prepare(it, enc);
       }
 
-      // writing=true 是完整录音才有的字段，切片不会有，这里防御一下
-      if (latest.writing) return;
-
-      await _handleSlice(latest, enc);
-      _lastPlayed = latest.name;
-      _emit(LiveState.playing);
+      // 有货就试着塞进备播槽 / 起播
+      _tryPlay();
     } catch (e) {
       _emit(LiveState.error, error: '$e');
     } finally {
@@ -159,27 +226,22 @@ class LiveEngine {
     }
   }
 
-  /// 处理一片：下载 →（按需解密）→ 落临时 WAV → 播。
-  Future<void> _handleSlice(RemoteItem item, String serverEnc) async {
-    Uint8List raw;
-    if (mode == 'plain') {
-      raw = await api.downloadLivePlain(item.name);
-    } else {
-      raw = await api.downloadLiveCipher(item.name);
-    }
+  /// 下载 + 解密 +（放大）→ 落盘 → 入队。
+  Future<void> _prepare(RemoteItem item, String serverEnc) async {
+    final Uint8List raw = mode == 'plain'
+        ? await api.downloadLivePlain(item.name)
+        : await api.downloadLiveCipher(item.name);
     downloadedCount++;
 
     Uint8List? wav;
     if (mode == 'plain') {
-      // 明文路径：发送端下发的已经是可播 WAV，只需修一下头
       wav = fixWav(raw);
     } else {
       final sw = Stopwatch()..start();
-      final dec = _decryptSlice(raw, item, serverEnc);
+      wav = _decryptSlice(raw, item, serverEnc);
       sw.stop();
       lastDecryptMicros = sw.elapsedMicroseconds;
       decryptedBytes += raw.length;
-      wav = dec;
     }
 
     if (wav == null || wav.isEmpty) {
@@ -187,44 +249,169 @@ class LiveEngine {
       return;
     }
 
-    if (!_itemCtrl.isClosed) _itemCtrl.add(item);
+    if (gain > 1.0) {
+      wav = amplifyWav(wav, gain);
+    }
 
-    // 落临时文件：audioplayers 直接播字节流在部分机型不稳，落盘最兼容
     final dir = await getTemporaryDirectory();
-    final f = File('${dir.path}/live_${item.name}');
+    final dirLive = Directory('${dir.path}/live');
+    if (!await dirLive.exists()) await dirLive.create(recursive: true);
+    final f = File('${dirLive.path}/${item.name}');
     await f.writeAsBytes(wav, flush: true);
     _tmpFiles.add(f);
 
-    await _player.stop();
-    await _player.play(DeviceFileSource(f.path));
-
-    await _cleanupTmp(keep: 4);
+    _queue.add((file: f, name: item.name));
+    if (!_itemCtrl.isClosed) _itemCtrl.add(item);
   }
 
-  /// 解一片密文 → 返回可播 WAV。
-  ///
-  /// 发送端规则（`liveslice.py`）：
-  /// - `xor`：整个 WAV（含 44 字节头）从 **offset 0** 加密
-  /// - `aes`：AES-CBC/PKCS7，整片加密
-  ///
-  /// 你当前配置 `live_enc = xor`，所以主路径就是一次 XOR。
-  /// AES 分支这里不实现（Dart 里要做的话得引 encrypt 包），
-  /// 万一发送端换成 aes 会明确报错，而不是给出一堆噪音。
+  /// 解一片密文 → 可播 WAV。
   Uint8List? _decryptSlice(Uint8List raw, RemoteItem item, String serverEnc) {
     final enc = item.enc.isNotEmpty ? item.enc : serverEnc;
     if (enc == 'aes') {
       throw UnsupportedError(
-          '发送端切片用的是 AES（live_enc=aes），本 App 只实现 XOR。'
+          '发送端用的是 AES（live_enc=aes），本 App 只实现 XOR。'
           ' 请把发送端 config.ini 的 live_enc 改回 xor。');
     }
-    // XOR：整片从 offset 0 解，解完直接修头
     final plain = Uint8List.fromList(raw);
     xorInPlace(plain, key: xorKey);
     return fixWav(plain);
   }
 
-  /// 清理临时文件，只保留最近 [keep] 个。
-  Future<void> _cleanupTmp({int keep = 0}) async {
+  // ══════════════════════════ 播放 ══════════════════════════
+
+  /// 队列有货就推进：起播第一片，或塞进空的备播槽。
+  void _tryPlay() {
+    if (_stopped || _queue.isEmpty) return;
+
+    // 还没起播 → 播第一片，并开始接力
+    if (!_active.ready) {
+      final first = _queue.removeFirst();
+      () async {
+        await _startOn(_active, first.file, first.name);
+        _emit(LiveState.playing);
+        _ensureHandoff();
+      }();
+      return;
+    }
+
+    // 已在播 → 塞进空的备播槽
+    final sb = _standby;
+    if (!sb.ready) {
+      final next = _queue.removeFirst();
+      () async {
+        try {
+          await _loadInto(sb, next.file, next.name);
+        } catch (e) {
+          debugPrint('[LiveEngine] 备播入槽失败: $e');
+        }
+      }();
+    }
+  }
+
+  /// 启动接力循环（只跑一份）。
+  void _ensureHandoff() {
+    if (_handoffRunning || _stopped) return;
+    _handoffRunning = true;
+    final gen = _generation;
+
+    () async {
+      while (!_stopped && _generation == gen) {
+        final act = _active;
+        // 等当前片播完
+        await _waitComplete(act);
+        if (_stopped || _generation != gen) break;
+
+        // 备播槽没准备好 → 最多等 1.2 秒（下载落后期）
+        final sb = _standby;
+        var waited = 0;
+        while (!sb.ready && waited < 1200 && !_stopped && _generation == gen) {
+          await Future.delayed(const Duration(milliseconds: 40));
+          waited += 40;
+          _tryPlay(); // 队列里有货就赶紧塞进去
+        }
+        if (_stopped || _generation != gen) break;
+        if (!sb.ready) continue; // 还是没片，回到等当前片（其实已播完，会立刻过）
+
+        // ★ 接力：只剩一次 resume，几毫秒
+        try {
+          await sb.player.resume();
+          playedCount++;
+        } catch (e) {
+          debugPrint('[LiveEngine] 接力失败: $e');
+          break;
+        }
+
+        // 身份互换：刚播完的变备播，清空等下一片
+        final finished = act;
+        _aActive = !_aActive;
+        finished.ready = false;
+        finished.file = null;
+        finished.name = null;
+
+        _tryPlay(); // 立刻补下一片进新的备播槽
+        await _cleanupTmp(keep: 10);
+      }
+      _handoffRunning = false;
+    }();
+  }
+
+  /// 把一片装进槽位并 prepare（不 resume）。
+  Future<void> _loadInto(_Slot slot, File f, String name) async {
+    await slot.player.setReleaseMode(ReleaseMode.stop);
+    await slot.player.setVolume(gain.clamp(0.0, 1.0));
+    await slot.player.setSource(DeviceFileSource(f.path));
+    slot.file = f;
+    slot.name = name;
+    slot.ready = true;
+  }
+
+  /// 在槽位上直接起播。
+  Future<void> _startOn(_Slot slot, File f, String name) async {
+    try {
+      await slot.player.stop();
+      await _loadInto(slot, f, name);
+      await slot.player.resume();
+      playedCount++;
+    } catch (e) {
+      debugPrint('[LiveEngine] 起播失败: $e');
+    }
+  }
+
+  /// 等槽位播完（带超时保护，防止事件丢失卡死）。
+  ///
+  /// 超时按当前片时长估算：`file.size / 32000 * 1000 + 3s`。
+  Future<void> _waitComplete(_Slot slot) {
+    final done = Completer<void>();
+    late StreamSubscription sub;
+    var finished = false;
+
+    void finish() {
+      if (finished) return;
+      finished = true;
+      if (!done.isCompleted) done.complete();
+    }
+
+    sub = slot.player.onPlayerComplete.listen((_) => finish());
+
+    // 估算超时：文件大小 → 时长，加 3 秒冗余
+    int guardMs = 12000;
+    try {
+      final sz = slot.file?.lengthSync() ?? 0;
+      if (sz > 44) {
+        guardMs = ((sz - 44) / (kSampleRate * 2) * 1000).round() + 3000;
+      }
+    } catch (_) {}
+    final guard = Timer(Duration(milliseconds: guardMs), finish);
+
+    return done.future.whenComplete(() {
+      guard.cancel();
+      sub.cancel();
+    });
+  }
+
+  // ══════════════════════════ 清理 ══════════════════════════
+
+  Future<void> _cleanupTmp({int keep = 8}) async {
     try {
       while (_tmpFiles.length > keep) {
         final f = _tmpFiles.removeAt(0);
@@ -237,21 +424,43 @@ class LiveEngine {
     } catch (_) {}
   }
 
-  /// 下载完整录音（`/f/`，服务端已解密）并落盘到 App 文档目录。
+  // ══════════════════════════ 静态工具 ══════════════════════════
+
+  /// 下载完整录音（`/f/`，服务端已解密）→ 落盘，按**本地时间戳**重命名。
   ///
-  /// 大文件放 isolate 里做，避免卡 UI（这里只做下载 + 落盘，CPU 不重，
-  /// 但如果以后加"本地解密完整录音"就会用到 isolate）。
+  /// 发送端原名形如 `20261207_213045_a1b2c3.wav`；
+  /// 这里改成 `2026-12-07_21-30-45.wav`，好读好排序。
   static Future<File> downloadFull(
     SenderApi api,
     String name, {
     void Function(int received, int total)? onProgress,
+    int? ts,
   }) async {
     final bytes = await api.downloadFullDecrypted(name, onProgress: onProgress);
     final dir = await getApplicationDocumentsDirectory();
-    final outDir = Directory('${dir.path}/录音');
+    final outDir = Directory('${dir.path}/接收录音');
     if (!await outDir.exists()) await outDir.create(recursive: true);
-    final f = File('${outDir.path}/$name');
+
+    final f = File('${outDir.path}/${stampName(ts)}${extOf(name)}');
     await f.writeAsBytes(bytes, flush: true);
     return f;
   }
+}
+
+/// 时间戳 → 易读文件名（不含扩展名），如 `2026-12-07_21-30-45`。
+String stampName(int? ts) {
+  final dt = (ts != null && ts > 0)
+      ? DateTime.fromMillisecondsSinceEpoch(ts)
+      : DateTime.now();
+  String p(int v) => v.toString().padLeft(2, '0');
+  return '${dt.year}-${p(dt.month)}-${p(dt.day)}_'
+      '${p(dt.hour)}-${p(dt.minute)}-${p(dt.second)}';
+}
+
+/// 取扩展名（含点），异常时退回 `.wav`。
+String extOf(String name) {
+  final i = name.lastIndexOf('.');
+  if (i < 0 || i == name.length - 1) return '.wav';
+  final e = name.substring(i);
+  return e.length <= 6 ? e : '.wav';
 }

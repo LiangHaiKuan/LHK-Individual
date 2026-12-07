@@ -20,12 +20,16 @@ class LiveConfig {
   /// 轮询间隔毫秒。
   int pollMs;
 
+  /// 播放增益（1.0 = 原始，>1.0 = 放大）。手机音量满还不够响时用。
+  double gain;
+
   LiveConfig({
     this.ip = '',
     this.port = 47803,
     this.xorKey = 'lhklhklhk',
     this.liveMode = 'enc',
-    this.pollMs = 1200,
+    this.pollMs = 400,
+    this.gain = 1.0,
   });
 
   Map<String, dynamic> toJson() => {
@@ -34,6 +38,7 @@ class LiveConfig {
         'xorKey': xorKey,
         'liveMode': liveMode,
         'pollMs': pollMs,
+        'gain': gain,
       };
 
   factory LiveConfig.fromJson(Map<String, dynamic> j) => LiveConfig(
@@ -41,7 +46,8 @@ class LiveConfig {
         port: (j['port'] as num?)?.toInt() ?? 47803,
         xorKey: (j['xorKey'] as String?) ?? 'lhklhklhk',
         liveMode: (j['liveMode'] as String?) ?? 'enc',
-        pollMs: (j['pollMs'] as num?)?.toInt() ?? 1200,
+        pollMs: (j['pollMs'] as num?)?.toInt() ?? 400,
+        gain: (j['gain'] as num?)?.toDouble() ?? 1.0,
       );
 }
 

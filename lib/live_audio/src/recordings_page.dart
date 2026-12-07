@@ -78,9 +78,18 @@ class _RecordingsPageState extends State<RecordingsPage> {
     if (_progress.containsKey(name)) return;
     setState(() => _progress[name] = -1);
     try {
+      // 找到这条的发送端时间戳，用于本地重命名（不用发送端的随机名）
+      final ts = _items
+          .firstWhere(
+            (e) => e.name == name,
+            orElse: () => RemoteItem(name: name, ts: 0, size: 0, ms: 0),
+          )
+          .ts;
+
       final f = await LiveEngine.downloadFull(
         widget.api,
         name,
+        ts: ts,
         onProgress: (got, total) {
           if (!mounted) return;
           if (total > 0) {
@@ -93,7 +102,7 @@ class _RecordingsPageState extends State<RecordingsPage> {
         _local[name] = f;
         _progress.remove(name);
       });
-      _snack('已保存到：${f.path}');
+      _snack('已保存：${f.uri.pathSegments.last}');
     } catch (e) {
       if (!mounted) return;
       setState(() => _progress.remove(name));

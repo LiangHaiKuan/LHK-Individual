@@ -1,25 +1,25 @@
-import 'dart:async';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'live_audio/live_audio.dart';
-import 'scan_input/scan_input.dart';
+import 'widgets/rx_logo.dart';
 
 void main() {
-  runApp(const HelloApp());
+  runApp(const RxApp());
 }
 
-class HelloApp extends StatelessWidget {
-  const HelloApp({super.key});
+class RxApp extends StatelessWidget {
+  const RxApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '你好Demo',
+      title: '接收',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF5B4BE0),
+          brightness: Brightness.light,
+        ),
         useMaterial3: true,
       ),
       home: const HomePage(),
@@ -35,146 +35,163 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  int _heartbeat = 0;
-  Timer? _timer;
-
-  /// 扫码输入模块返回的一行一个码。
-  List<String>? _scanCodes;
+  /// 上次连接的发送端（有就直接显示快捷入口）。
+  SenderHost? _lastHost;
+  bool _booting = true;
 
   @override
   void initState() {
     super.initState();
-    debugPrint('=== 你好Demo 启动成功 ===');
-    debugPrint('build mode: ${kDebugMode ? "debug" : "release"}');
-    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      setState(() => _heartbeat++);
-      debugPrint('心跳 $_heartbeat 次，运行中...');
-    });
-    // 启动时恢复扫码配置与黑白名单（黑箱子内部状态）。
-    ScanInput.config.load();
-    ScanInput.codeLists.load();
-    // 恢复实时音频模块的配置（上次连过的发送端 IP 等）。
-    LiveAudio.config.load();
+    _boot();
   }
 
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  /// 黑箱子唯一调用点：进扫码 → 返回一串文本数据。
-  Future<void> _openScanInput() async {
-    final codes = await ScanInput.open(context);
-    if (codes == null) return;
-    if (!mounted) return;
-    setState(() => _scanCodes = codes);
-    debugPrint('[扫码模块] 返回 ${codes.length} 行：\n${codes.join('\n')}');
-  }
-
-  /// 黑箱子调用点：连接发送端 → 选「实时听 / 完整录音」。
-  Future<void> _openLiveAudio() async {
+  Future<void> _boot() async {
     await LiveAudio.config.load();
+    final ip = LiveAudio.config.value.ip;
+    if (ip.isNotEmpty) {
+      _lastHost = SenderHost(ip, LiveAudio.config.value.port);
+    }
     if (!mounted) return;
+    setState(() => _booting = false);
+    debugPrint('=== 接收 App 启动，上次发送端：${_lastHost ?? "无"} ===');
+  }
+
+  /// 扫描/选择发送端，然后进主菜单。
+  Future<void> _connect() async {
     final host = await LiveAudio.connect(context);
-    if (host == null) return;
-    debugPrint('[实时音频] 已连接 ${host.ip}:${host.port}');
+    if (host == null || !mounted) return;
+    setState(() => _lastHost = host);
     if (!mounted) return;
-    await LiveAudio.openMenu(context, host);
+    await _openMenu(host);
+  }
+
+  /// 直接用上次的发送端进主菜单。
+  Future<void> _quickOpen() async {
+    final h = _lastHost;
+    if (h == null) return;
+    await _openMenu(h);
+  }
+
+  /// 主菜单：实时听 / 完整录音 / 发送端配置。
+  Future<void> _openMenu(SenderHost host) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Row(
+                children: [
+                  const Icon(Icons.computer, size: 18, color: Colors.green),
+                  const SizedBox(width: 8),
+                  Text('${host.ip}:${host.port}',
+                      style: const TextStyle(
+                          fontSize: 14, fontFamily: 'monospace')),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.graphic_eq, color: Colors.deepPurple),
+              title: const Text('实时听'),
+              subtitle: const Text('切片轮询播放'),
+              onTap: () => Navigator.pop(ctx, 'live'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_open, color: Colors.blue),
+              title: const Text('完整录音'),
+              subtitle: const Text('下载后本地播放'),
+              onTap: () => Navigator.pop(ctx, 'rec'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.settings, color: Colors.grey),
+              title: const Text('发送端配置'),
+              subtitle: const Text('远程修改发送端参数'),
+              onTap: () => Navigator.pop(ctx, 'conf'),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case 'live':
+        await LiveAudio.openLive(context, host);
+        break;
+      case 'rec':
+        await LiveAudio.openRecordings(context, host);
+        break;
+      case 'conf':
+        await LiveAudio.openRemoteConf(context, host);
+        break;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('你好Demo'),
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-      ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.waving_hand, size: 72, color: Colors.orange),
-              const SizedBox(height: 24),
-              const Text(
-                '欢迎使用',
-                style: TextStyle(fontSize: 36, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '心跳：$_heartbeat 次',
-                style: const TextStyle(fontSize: 18, color: Colors.grey),
-              ),
-              const SizedBox(height: 32),
-
-              // ★ 扫码输入入口按钮（黑箱子）
-              FilledButton.icon(
-                icon: const Icon(Icons.qr_code_scanner, size: 22),
-                label: const Text('扫码输入', style: TextStyle(fontSize: 18)),
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 28, vertical: 14),
-                ),
-                onPressed: _openScanInput,
-              ),
-              const SizedBox(height: 8),
-              const Text('扫码个数设为 1 时，扫到即自动返回一行',
-                  style: TextStyle(fontSize: 12, color: Colors.grey)),
-
-              const SizedBox(height: 20),
-
-              // ★ 实时音频入口（对接发送端：实时听 / 完整录音）
-              FilledButton.icon(
-                icon: const Icon(Icons.mic, size: 22),
-                label: const Text('实时音频', style: TextStyle(fontSize: 18)),
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 28, vertical: 14),
-                  backgroundColor: Colors.deepPurple,
-                ),
-                onPressed: _openLiveAudio,
-              ),
-              const SizedBox(height: 8),
-              const Text('自动扫描局域网发送端 · 5 秒切片实时听 / 完整录音下载',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: Colors.grey)),
-
-              // 扫码返回的结果（一行一个码）
-              if (_scanCodes != null) ...[
-                const SizedBox(height: 24),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.checklist, size: 18),
-                            const SizedBox(width: 6),
-                            Text('扫码结果（${_scanCodes!.length} 行）',
-                                style: const TextStyle(
-                                    fontSize: 16, fontWeight: FontWeight.w600)),
-                          ],
+      body: SafeArea(
+        child: _booting
+            ? const Center(child: CircularProgressIndicator())
+            : Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const RxLogo(size: 128),
+                      const SizedBox(height: 28),
+                      const Text(
+                        '接收',
+                        style: TextStyle(
+                            fontSize: 34, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '实时音频接收',
+                        style: TextStyle(fontSize: 14, color: cs.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 44),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 56,
+                        child: FilledButton.icon(
+                          icon: const Icon(Icons.wifi_tethering, size: 24),
+                          label: const Text('连接发送端',
+                              style: TextStyle(fontSize: 17)),
+                          onPressed: _connect,
                         ),
-                        const SizedBox(height: 10),
-                        SelectableText(
-                          _scanCodes!.isEmpty
-                              ? '（空）'
-                              : _scanCodes!.join('\n'),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              fontFamily: 'monospace', fontSize: 15),
+                      ),
+                      if (_lastHost != null) ...[
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 50,
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.history, size: 20),
+                            label: Text(
+                              '上次：${_lastHost!.ip}',
+                              style: const TextStyle(fontSize: 15),
+                            ),
+                            onPressed: _quickOpen,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '点上面「连接发送端」可重新扫描',
+                          style: TextStyle(
+                              fontSize: 11, color: cs.onSurfaceVariant),
                         ),
                       ],
-                    ),
+                    ],
                   ),
                 ),
-              ],
-            ],
-          ),
-        ),
+              ),
       ),
     );
   }

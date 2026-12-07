@@ -33,10 +33,12 @@ jobs:
         run: flutter --version
 
       - name: 生成安卓工程（与当前 Flutter 版本匹配）
-        run: flutter create --platforms=android --org com.lhk --project-name hello_demo .
+        run: flutter create --platforms=android --org com.lhk --project-name rx_receiver .
 
       - name: 设置 APP 显示名
-        run: sed -i 's/android:label="hello_demo"/android:label="你好Demo"/' android/app/src/main/AndroidManifest.xml
+        run: |
+          sed -i 's/android:label="rx_receiver"/android:label="接收"/' android/app/src/main/AndroidManifest.xml
+          grep -n 'android:label' android/app/src/main/AndroidManifest.xml
 
       - name: 注入网络权限（局域网扫描 + HTTP 下载必需）
         run: |
@@ -75,6 +77,6 @@ jobs:
       - name: 上传 APK（可下载）
         uses: actions/upload-artifact@v4
         with:
-          name: 接收录音-debug-apk
+          name: 接收-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
           retention-days: 30
