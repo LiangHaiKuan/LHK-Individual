@@ -4,6 +4,7 @@ import 'src/connect_page.dart';
 import 'src/live_config.dart';
 import 'src/live_engine.dart';
 import 'src/live_page.dart';
+import 'src/merged_page.dart';
 import 'src/protocol.dart';
 import 'src/recordings_page.dart';
 import 'src/remote_conf_page.dart';
@@ -14,7 +15,8 @@ import 'src/wav_util.dart';
 import 'src/xor_codec.dart';
 
 export 'src/live_config.dart' show LiveConfig, LiveConfigStore;
-export 'src/live_engine.dart' show LiveEngine, LiveState, stampName, tsFromName;
+export 'src/live_engine.dart'
+    show LiveEngine, LiveState, downloadMerged, stampName, tsFromName;
 export 'src/protocol.dart';
 export 'src/sender_api.dart' show RemoteItem, SenderApi, SenderHost;
 export 'src/sender_conf.dart'
@@ -82,6 +84,18 @@ class LiveAudio {
     return Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => LivePage(api: SenderApi(host), store: config),
+      ),
+    );
+  }
+
+  /// 打开**会议录音页**（合并后的精华音频，推荐主入口）。
+  static Future<void> openMerged(BuildContext context, SenderHost host) {
+    return Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => MergedPage(
+          api: SenderApi(host),
+          xorKey: config.value.xorKey,
+        ),
       ),
     );
   }

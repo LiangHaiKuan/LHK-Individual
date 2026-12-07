@@ -208,6 +208,33 @@ class SenderApi {
   /// 5 秒明文切片列表。
   Future<(String, List<RemoteItem>)> plainList() => _listJson('/plain/list');
 
+  /// 合并后的完整会议音频列表（`/merged/list`）。
+  ///
+  /// 发送端返回里还带一个 `status` 字段，说明当前正在拼的那一段有多长、
+  /// 静音累计多少秒（用来显示"正在录制中"）。
+  Future<(List<RemoteItem>, Map<String, dynamic>)> mergedList() async {
+    final c = _client();
+    try {
+      final req =
+          await c.getUrl(Uri.parse('${host.baseUrl}/merged/list')).timeout(timeout);
+      final resp = await req.close().timeout(timeout);
+      if (resp.statusCode != 200) {
+        throw HttpException('HTTP ${resp.statusCode} /merged/list');
+      }
+      final text = await resp.transform(utf8.decoder).join().timeout(timeout);
+      final map = jsonDecode(text) as Map<String, dynamic>;
+      final arr = (map['items'] as List?) ?? const [];
+      final items = arr
+          .whereType<Map>()
+          .map((e) => RemoteItem.fromJson(e.cast<String, dynamic>()))
+          .toList();
+      final status = (map['status'] as Map?)?.cast<String, dynamic>() ?? {};
+      return (items, status);
+    } finally {
+      c.close(force: true);
+    }
+  }
+
   /// 下载任意路径的字节（内部用）。
   Future<Uint8List> _download(String path,
       {void Function(int received, int total)? onProgress}) async {
@@ -261,4 +288,11 @@ class SenderApi {
   Future<Uint8List> downloadFullRaw(String name,
           {void Function(int, int)? onProgress}) =>
       _download('/raw/${Uri.encodeComponent(name)}', onProgress: onProgress);
+
+  /// 下载**合并音频的密文**（`/merged/<name>`）。
+  ///
+  /// 与 `/raw/` 同一套加密：整个文件从 offset 0 XOR。
+  Future<Uint8List> downloadMerged(String name,
+          {void Function(int, int)? onProgress}) =>
+      _download('/merged/${Uri.encodeComponent(name)}', onProgress: onProgress);
 }

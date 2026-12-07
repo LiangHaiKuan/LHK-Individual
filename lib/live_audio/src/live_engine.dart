@@ -515,6 +515,36 @@ int? tsFromName(String name) {
   return n;
 }
 
+/// 下载**合并音频**（`/merged/<name>`）→ 手机端解密 → 落盘。
+///
+/// 与完整录音同一套加密规则：整个文件从 offset 0 XOR。
+/// 上传/下载全程密文，绝不经明文。
+Future<File> downloadMerged(
+  SenderApi api,
+  String name, {
+  void Function(int received, int total)? onProgress,
+  int? ts,
+  String xorKey = kXorKey,
+}) async {
+  final raw = await api.downloadMerged(name, onProgress: onProgress);
+  final plain = xorBytes(raw, offset: 0, key: xorKey);
+  final wav = fixWav(plain) ?? plain;
+
+  final dir = await getApplicationDocumentsDirectory();
+  final outDir = Directory('${dir.path}/会议录音');
+  if (!await outDir.exists()) await outDir.create(recursive: true);
+
+  final base = stampName(ts ?? tsFromName(name));
+  var f = File('${outDir.path}/$base.wav');
+  var i = 2;
+  while (await f.exists()) {
+    f = File('${outDir.path}/$base($i).wav');
+    i++;
+  }
+  await f.writeAsBytes(wav, flush: true);
+  return f;
+}
+
 /// 时间戳 → 易读文件名（不含扩展名），如 `2026-12-07_21-30-45`。
 String stampName(int? ts) {
   final dt = (ts != null && ts > 0)

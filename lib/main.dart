@@ -95,15 +95,21 @@ class _HomePageState extends State<HomePage> {
             ),
             const Divider(height: 1),
             ListTile(
-              leading: const Icon(Icons.graphic_eq, color: Colors.deepPurple),
+              leading: const Icon(Icons.auto_awesome, color: Colors.deepPurple),
+              title: const Text('会议录音'),
+              subtitle: const Text('只留有人说话的内容 · 已去静音'),
+              onTap: () => Navigator.pop(ctx, 'merged'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.graphic_eq, color: Colors.blueGrey),
               title: const Text('实时听'),
-              subtitle: const Text('切片轮询播放'),
+              subtitle: const Text('切片轮询，调试用'),
               onTap: () => Navigator.pop(ctx, 'live'),
             ),
             ListTile(
               leading: const Icon(Icons.folder_open, color: Colors.blue),
-              title: const Text('完整录音'),
-              subtitle: const Text('下载后本地播放'),
+              title: const Text('原始录音'),
+              subtitle: const Text('发送端完整录音（含静音）'),
               onTap: () => Navigator.pop(ctx, 'rec'),
             ),
             ListTile(
@@ -119,6 +125,9 @@ class _HomePageState extends State<HomePage> {
     );
     if (choice == null || !mounted) return;
     switch (choice) {
+      case 'merged':
+        await LiveAudio.openMerged(context, host);
+        break;
       case 'live':
         await LiveAudio.openLive(context, host);
         break;
