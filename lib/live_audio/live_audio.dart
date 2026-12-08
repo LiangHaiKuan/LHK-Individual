@@ -122,12 +122,13 @@ class LiveAudio {
     );
   }
 
-  /// 打开日志查看页（横屏，日志加密传输 + 本地解密）。
+  /// 打开日志查看页（横屏 + 实时流，日志加密传输 + 本地解密）。
   static Future<void> openLogView(BuildContext context, SenderHost host) {
     return Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => LogViewPage(
-          api: SenderApi(host),
+          ip: host.ip,
+          port: host.port,
           xorKey: config.value.xorKey,
         ),
       ),

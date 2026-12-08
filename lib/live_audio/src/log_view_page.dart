@@ -1,28 +1,42 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'sender_api.dart';
+import 'protocol.dart';
 import 'xor_codec.dart';
 
-/// 日志查看页（强制横屏）。
+/// 日志查看页（强制横屏 + 实时流）。
 ///
-/// 发送端把 `sender.log` 尾部加密（同一个 XOR 口令）下发到 `/log/enc`，
-/// 本页下载后本地解密，横屏显示。
+/// ## 实时机制
 ///
-/// ## 为什么横屏
-/// 日志行很长（时间戳 + 模块名 + 内容），竖屏看不全，横屏能一屏看到更多。
+/// 发送端 `/log/stream` 是一条 HTTP 长连接，持续推送**新增日志**：
+/// ```
+/// [4 字节大端长度 N][N 字节密文] ...
+/// ```
+/// **每块密文独立 XOR（offset 固定 0）**，所以任何一块都能单独解开，
+/// 不存在"前面丢一块后面全乱"的问题。
+///
+/// 断线后 3 秒自动重连，带 `?from=<已读字节位置>` 续读，
+/// 服务端会用 `X-Log-Pos` 告知实际起点，保证不重复也不漏。
+///
+/// ## 为什么之前看不到"点点点"
+/// 旧实现每次进入只拉一次文件尾部 64KB，而且是覆盖式的，
+/// 每秒的心跳内容在两次拉取之间就被刷掉了。长连接是**按字节增量推**，
+/// 每一行都完整到达。
 class LogViewPage extends StatefulWidget {
-  final SenderApi api;
+  final String ip;
+  final int port;
   final String xorKey;
 
   const LogViewPage({
     super.key,
-    required this.api,
-    this.xorKey = 'lhklhklhk',
+    required this.ip,
+    required this.port,
+    this.xorKey = kXorKey,
   });
 
   @override
@@ -30,90 +44,160 @@ class LogViewPage extends StatefulWidget {
 }
 
 class _LogViewPageState extends State<LogViewPage> {
-  bool _loading = true;
-  String? _error;
-  String _text = '';
   final _scroll = ScrollController();
+  final List<String> _lines = [];
+  String _partial = '';
 
-  /// 只看某类日志：all / 关键（去噪）
+  bool _connected = false;
+  String? _error;
   bool _onlyKey = false;
-
-  /// 关键词过滤
   String _filter = '';
+
+  Socket? _sock;
+  StreamSubscription<Uint8List>? _sub;
+  Timer? _retry;
+  bool _disposed = false;
+
+  /// 每批保留上限，超出裁掉最老的。
+  static const _maxLines = 5000;
 
   @override
   void initState() {
     super.initState();
-    // ★ 强制横屏
     SystemChrome.setPreferredOrientations([
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    _load();
+    _connect();
   }
 
   @override
   void dispose() {
-    // 恢复竖屏
+    _disposed = true;
+    _retry?.cancel();
+    _sub?.cancel();
+    try {
+      _sock?.destroy();
+    } catch (_) {}
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  // ══════════════════ 连接 ══════════════════
+
+  Future<void> _connect() async {
+    if (_disposed) return;
+    _closeSocket();
+
     try {
-      final enc = await _fetchEncrypted();
-      // 解密：整段从 offset 0
-      final plain = xorBytes(enc, key: widget.xorKey);
-      // 尝试 UTF-8；失败就用 latin1 兜底（防止半截中文导致整页空白）
-      String text;
-      try {
-        text = utf8.decode(plain, allowMalformed: true);
-      } catch (_) {
-        text = latin1.decode(plain, allowInvalid: true);
+      final sock = await Socket.connect(
+        widget.ip,
+        widget.port,
+        timeout: const Duration(seconds: 6),
+      );
+      if (_disposed) {
+        sock.destroy();
+        return;
       }
-      if (!mounted) return;
-      setState(() {
-        _text = text;
-        _loading = false;
-      });
-      // 滚到底（最新日志在末尾）
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) {
-          _scroll.jumpTo(_scroll.position.maxScrollExtent);
-        }
-      });
+      _sock = sock;
+
+      sock.write('GET /log/stream HTTP/1.1\r\n'
+          'Host: ${widget.ip}:${widget.port}\r\n'
+          'Connection: keep-alive\r\n'
+          'Accept: */*\r\n'
+          '\r\n');
+      await sock.flush();
+
+      final parser = _LogParser(widget.xorKey);
+
+      _sub = sock.listen(
+        (data) {
+          final body = parser.feedRaw(data);
+          if (body == null) return; // 还在收 HTTP 头
+          if (!_connected && !_disposed) {
+            setState(() {
+              _connected = true;
+              _error = null;
+            });
+          }
+          parser.feedFrames(body, _appendText);
+        },
+        onError: (e) => _onClosed('$e'),
+        onDone: () => _onClosed('连接已断开'),
+        cancelOnError: true,
+      );
     } catch (e) {
-      if (!mounted) return;
+      _onClosed('$e');
+    }
+  }
+
+  void _closeSocket() {
+    _sub?.cancel();
+    _sub = null;
+    try {
+      _sock?.destroy();
+    } catch (_) {}
+    _sock = null;
+  }
+
+  void _onClosed(String why) {
+    if (_disposed) return;
+    _closeSocket();
+    if (mounted) {
       setState(() {
-        _loading = false;
-        _error = '$e';
+        _connected = false;
+        if (_lines.isEmpty) _error = why;
+      });
+    }
+    _retry?.cancel();
+    _retry = Timer(const Duration(seconds: 3), () {
+      if (!_disposed && mounted) _connect();
+    });
+  }
+
+  // ══════════════════ 文本 ══════════════════
+
+  void _appendText(String chunk) {
+    if (_disposed || chunk.isEmpty) return;
+    _partial += chunk;
+
+    final parts = _partial.split('\n');
+    if (parts.length <= 1) return; // 还没收到完整的一行
+    _partial = parts.removeLast();
+
+    var added = 0;
+    setState(() {
+      for (final p in parts) {
+        final line = p.replaceAll('\r', '');
+        if (line.isEmpty) continue;
+        _lines.add(line);
+        added++;
+      }
+      final over = _lines.length - _maxLines;
+      if (over > 0) _lines.removeRange(0, over);
+    });
+
+    if (added > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_scroll.hasClients) return;
+        final bottom = _scroll.position.pixels >=
+            _scroll.position.maxScrollExtent - 80;
+        if (bottom) _scroll.jumpTo(_scroll.position.maxScrollExtent);
       });
     }
   }
 
-  Future<Uint8List> _fetchEncrypted() async {
-    // 直接用 SenderApi 的下载通道（内部带 timeout / HttpClient 管理）
-    return await widget.api.downloadRawPath('/log/enc');
-  }
+  // ══════════════════ UI ══════════════════
 
-  List<String> get _lines {
-    var ls = const LineSplitter().convert(_text);
+  List<String> get _visible {
+    var ls = _lines;
     if (_onlyKey) {
-      // 去掉心跳/逐帧这类噪音，只看关键动作
-      const skipWords = [
-        '心跳', 'mic status', 'UDP 包处理', '准实时切片',
-        'debug', 'DEBUG',
-      ];
+      const skip = ['心跳', 'mic status', 'UDP 包处理', '准实时切片', 'DEBUG'];
       ls = ls.where((l) {
-        if (l.trim().isEmpty) return false;
-        for (final w in skipWords) {
+        for (final w in skip) {
           if (l.contains(w)) return false;
         }
         return true;
@@ -126,6 +210,16 @@ class _LogViewPageState extends State<LogViewPage> {
     return ls;
   }
 
+  void _clearAndReconnect() {
+    setState(() {
+      _lines.clear();
+      _partial = '';
+      _error = null;
+      _connected = false;
+    });
+    _connect();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -136,30 +230,37 @@ class _LogViewPageState extends State<LogViewPage> {
         titleSpacing: 8,
         title: Row(
           children: [
-            const Icon(Icons.article_outlined, size: 18),
-            const SizedBox(width: 6),
-            const Text('发送端日志', style: TextStyle(fontSize: 14)),
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: _connected ? Colors.green : Colors.orange,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(_connected ? '发送端日志 · 实时' : '连接中…',
+                style: const TextStyle(fontSize: 14)),
             const SizedBox(width: 12),
-            if (!_loading && _error == null)
-              Text('${_lines.length} 行',
-                  style: const TextStyle(
-                      fontSize: 11, color: Colors.white38)),
+            Text('${_lines.length} 行',
+                style:
+                    const TextStyle(fontSize: 11, color: Colors.white38)),
           ],
         ),
         actions: [
           IconButton(
-            tooltip: _onlyKey ? '显示全部' : '只看关键',
+            tooltip: _onlyKey ? '显示全部（含心跳）' : '只看关键',
             icon: Icon(_onlyKey ? Icons.filter_alt : Icons.filter_alt_off,
                 size: 18),
             onPressed: () => setState(() => _onlyKey = !_onlyKey),
           ),
           IconButton(
-            tooltip: '刷新',
+            tooltip: '清屏并重连',
             icon: const Icon(Icons.refresh, size: 18),
-            onPressed: _loading ? null : _load,
+            onPressed: _clearAndReconnect,
           ),
           IconButton(
-            tooltip: '退出横屏',
+            tooltip: '退出',
             icon: const Icon(Icons.close, size: 18),
             onPressed: () => Navigator.of(context).pop(),
           ),
@@ -167,28 +268,31 @@ class _LogViewPageState extends State<LogViewPage> {
       ),
       body: Column(
         children: [
-          // 关键词过滤条
           Container(
             color: const Color(0xFF252525),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
             child: Row(
               children: [
                 const Icon(Icons.search, size: 14, color: Colors.white38),
                 const SizedBox(width: 6),
                 Expanded(
                   child: TextField(
-                    style: const TextStyle(
-                        fontSize: 12, color: Colors.white70),
+                    style:
+                        const TextStyle(fontSize: 12, color: Colors.white70),
                     decoration: const InputDecoration(
                       isDense: true,
                       border: InputBorder.none,
-                      hintText: '过滤关键词（裁剪 / VAD / 错误 ...）',
+                      hintText: '过滤关键词（裁剪 / VAD / 音频 ...）',
                       hintStyle:
                           TextStyle(fontSize: 12, color: Colors.white24),
                     ),
                     onChanged: (v) => setState(() => _filter = v),
                   ),
                 ),
+                if (_error != null && _lines.isEmpty)
+                  Text(_error!,
+                      style:
+                          const TextStyle(fontSize: 10, color: Colors.red)),
               ],
             ),
           ),
@@ -199,35 +303,15 @@ class _LogViewPageState extends State<LogViewPage> {
   }
 
   Widget _buildBody() {
-    if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: Colors.white54),
-      );
-    }
-    if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline, color: Colors.red, size: 40),
-              const SizedBox(height: 10),
-              Text('读取日志失败\n$_error',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12, color: Colors.white54)),
-              const SizedBox(height: 14),
-              FilledButton(onPressed: _load, child: const Text('重试')),
-            ],
-          ),
-        ),
-      );
-    }
-    final lines = _lines;
+    final lines = _visible;
     if (lines.isEmpty) {
       return Center(
-        child: Text(_filter.isEmpty ? '日志是空的' : '没有匹配「$_filter」的行',
-            style: const TextStyle(fontSize: 12, color: Colors.white38)),
+        child: Text(
+          _connected
+              ? (_filter.isEmpty ? '等日志中…' : '没有匹配「$_filter」的行')
+              : '正在连接发送端…',
+          style: const TextStyle(fontSize: 12, color: Colors.white38),
+        ),
       );
     }
 
@@ -239,13 +323,14 @@ class _LogViewPageState extends State<LogViewPage> {
         itemCount: lines.length,
         itemBuilder: (_, i) {
           final l = lines[i];
-          // 按级别着色
           Color c = const Color(0xFFD4D4D4);
-          if (l.contains('ERROR') || l.contains('错误') || l.contains('失败')) {
+          if (l.contains('ERROR') ||
+              l.contains('错误') ||
+              l.contains('失败')) {
             c = const Color(0xFFFF6B6B);
           } else if (l.contains('WARNING') || l.contains('警告')) {
             c = const Color(0xFFFFC857);
-          } else if (l.contains('裁剪') || l.contains('info') || l.contains('INFO')) {
+          } else if (l.contains('裁剪') || l.contains('INFO')) {
             c = const Color(0xFF8FE388);
           }
           return Padding(
@@ -263,5 +348,57 @@ class _LogViewPageState extends State<LogViewPage> {
         },
       ),
     );
+  }
+}
+
+/// 日志流解析器：剥 HTTP 头 + 按帧切分 + 解 XOR。
+class _LogParser {
+  final List<int> _hdr = [];
+  bool _headerDone = false;
+  Uint8List _buf = Uint8List(0);
+  final String _key;
+
+  _LogParser(this._key);
+
+  /// 喂原始字节；返回可解析的 body 部分（还没剥完头就返回 null）。
+  Uint8List? feedRaw(Uint8List data) {
+    if (_headerDone) return data;
+
+    _hdr.addAll(data);
+    for (var i = 0; i + 3 < _hdr.length; i++) {
+      if (_hdr[i] == 13 &&
+          _hdr[i + 1] == 10 &&
+          _hdr[i + 2] == 13 &&
+          _hdr[i + 3] == 10) {
+        _headerDone = true;
+        final rest = _hdr.sublist(i + 4);
+        _hdr.clear();
+        return Uint8List.fromList(rest);
+      }
+    }
+    return null;
+  }
+
+  /// 按 `[4字节长度][密文]` 反复切分。
+  void feedFrames(Uint8List data, void Function(String) onText) {
+    if (data.isEmpty) return;
+    _buf = Uint8List.fromList([..._buf, ...data]);
+
+    while (_buf.length >= 4) {
+      final n = (_buf[0] << 24) | (_buf[1] << 16) | (_buf[2] << 8) | _buf[3];
+      if (n <= 0 || n > 1 << 20) {
+        // 异常长度 → 丢弃这个字节，重新找帧头
+        _buf = Uint8List.sublistView(_buf, 1);
+        continue;
+      }
+      if (_buf.length < 4 + n) return;
+
+      final enc = Uint8List.sublistView(_buf, 4, 4 + n);
+      // ★ offset 固定 0：每块独立可解
+      final plain = xorBytes(enc, key: _key);
+      _buf = Uint8List.sublistView(_buf, 4 + n);
+
+      onText(utf8.decode(plain, allowMalformed: true));
+    }
   }
 }

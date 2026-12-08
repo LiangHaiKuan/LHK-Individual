@@ -1,8 +1,8 @@
 import 'dart:io';
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
+import 'audio_bar.dart';
 import 'audio_exporter.dart';
 import 'live_engine.dart';
 import 'sender_api.dart';
@@ -43,22 +43,17 @@ class _TrimmedPageState extends State<TrimmedPage> {
   bool _selectMode = false;
   final Set<String> _selected = {};
 
-  final AudioPlayer _player = AudioPlayer();
-  String? _playing;
+  /// 当前正在播的文件路径（底部播放条用）。
+  String? _playingPath;
 
   @override
   void initState() {
     super.initState();
-    _player.onPlayerComplete.listen((_) {
-      if (!mounted) return;
-      setState(() => _playing = null);
-    });
     _load();
   }
 
   @override
   void dispose() {
-    _player.dispose();
     super.dispose();
   }
 
@@ -145,17 +140,39 @@ class _TrimmedPageState extends State<TrimmedPage> {
 
   // ────────────── 播放 ──────────────
 
-  Future<void> _play(File f, String name) async {
-    if (_playing == name) {
-      await _player.stop();
-      if (!mounted) return;
-      setState(() => _playing = null);
-      return;
+  /// 播放：弹出底部播放条（带进度拖动）。
+  void _openPlayer(File f, String name) {
+    setState(() => _playingPath = f.path);
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      isDismissible: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AudioBar(
+                file: f,
+                title: _baseName(it0(name)),
+              ),
+              const SizedBox(height: 4),
+            ],
+          ),
+        ),
+      ),
+    ).whenComplete(() {
+      if (mounted) setState(() => _playingPath = null);
+    });
+  }
+
+  /// 按名字找记录（给播放条取标题用）。
+  RemoteItem it0(String name) {
+    for (final e in _items) {
+      if (e.name == name) return e;
     }
-    await _player.stop();
-    await _player.play(DeviceFileSource(f.path));
-    if (!mounted) return;
-    setState(() => _playing = name);
+    return RemoteItem(name: name, ts: 0, size: 0, ms: 0);
   }
 
   void _snack(String s) {
@@ -369,7 +386,7 @@ class _TrimmedPageState extends State<TrimmedPage> {
     final local = _local[it.name];
     final prog = _progress[it.name];
     final selected = _selected.contains(it.name);
-    final playing = _playing == it.name;
+    final playing = _playingPath == local?.path;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -379,7 +396,7 @@ class _TrimmedPageState extends State<TrimmedPage> {
       child: InkWell(
         onTap: _selectMode
             ? () => _toggle(it.name)
-            : (local != null ? () => _play(local, it.name) : null),
+            : (local != null ? () => _openPlayer(local, it.name) : null),
         onLongPress: () => setState(() {
           _selectMode = true;
           _selected.add(it.name);
@@ -456,7 +473,7 @@ class _TrimmedPageState extends State<TrimmedPage> {
                           color: Colors.blue,
                           size: 32,
                         ),
-                        onPressed: () => _play(local, it.name),
+                        onPressed: () => _openPlayer(local, it.name),
                       )
                     else
                       IconButton(
