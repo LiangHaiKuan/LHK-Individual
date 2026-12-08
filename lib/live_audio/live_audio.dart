@@ -23,7 +23,8 @@ export 'src/sender_api.dart' show RemoteItem, SenderApi, SenderHost;
 export 'src/sender_conf.dart'
     show RemoteConf, RemoteConfResult, RemoteConfSnapshot, SenderConfApi;
 export 'src/sender_tcp.dart' show SenderTcp;
-export 'src/wav_util.dart' show amplifyWav, fixWav, wavHeader;
+export 'src/wav_util.dart'
+    show amplifyWav, fixWav, unscrambleWav, wavHeader, kHeaderMask;
 export 'src/xor_codec.dart' show xorBytes, xorInPlace;
 
 /// ═══════════════════════════════════════════════════════════════════

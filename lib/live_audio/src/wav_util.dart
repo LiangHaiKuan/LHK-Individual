@@ -69,14 +69,50 @@ int? wavDataLength(Uint8List d) {
   return dataSize;
 }
 
+/// WAV 头的打乱掩码（与发送端 `proto.HEADER_MASK` 一致）。
+///
+/// ## 为什么会有"打乱的头"
+///
+/// 发送端存盘时把 44 字节 WAV 头的每个字节都异或了 0xA5，
+/// 这样文件里看不到 `RIFF` 标识，不显眼。
+/// 拿到数据后必须先还原，否则会把头当成 PCM 播成一段噪音。
+const int kHeaderMask = 0xA5;
+
+/// 判断并还原被打乱的 WAV 头。
+///
+/// - 本来就是标准 WAV（前 4 字节 `RIFF`）→ 原样返回
+/// - 打乱过的（前 4 字节 ^ 0xA5 后是 `RIFF`）→ 还原前 44 字节
+/// - 都不是 → 原样返回（交给 `fixWav` 当纯 PCM 处理）
+Uint8List unscrambleWav(Uint8List d) {
+  if (d.length < kWavHeaderSize) return d;
+  if (d[0] == 0x52 && d[1] == 0x49 && d[2] == 0x46 && d[3] == 0x46) {
+    return d; // "RIFF" 正常
+  }
+  // 检查 ^0xA5 后是否变成 RIFF
+  if ((d[0] ^ kHeaderMask) == 0x52 &&
+      (d[1] ^ kHeaderMask) == 0x49 &&
+      (d[2] ^ kHeaderMask) == 0x46 &&
+      (d[3] ^ kHeaderMask) == 0x46) {
+    final out = Uint8List.fromList(d);
+    for (var i = 0; i < kWavHeaderSize && i < out.length; i++) {
+      out[i] ^= kHeaderMask;
+    }
+    return out;
+  }
+  return d;
+}
+
 /// 修复一段 WAV：头可信就按头截断，头不可信就用实际 PCM 长度重算头。
 ///
 /// 对齐发送端 `http_file.py: _fix_wav()` 的思路，但更宽松：
 /// 手机端只是播放，只要能拿到一段长度自洽的 WAV 就能出声。
 ///
 /// 返回 null 表示这段数据没有可用音频。
-Uint8List? fixWav(Uint8List d, {int sr = kSampleRate}) {
-  if (d.isEmpty) return null;
+Uint8List? fixWav(Uint8List raw, {int sr = kSampleRate}) {
+  if (raw.isEmpty) return null;
+
+  // ★ 先还原被打乱的头（发送端存盘时打乱过）
+  final d = unscrambleWav(raw);
 
   Uint8List pcm;
   if (looksLikeWav(d)) {
