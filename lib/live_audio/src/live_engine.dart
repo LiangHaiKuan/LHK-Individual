@@ -515,18 +515,18 @@ int? tsFromName(String name) {
   return n;
 }
 
-/// 下载**合并音频**（`/merged/<name>`）→ 手机端解密 → 落盘。
+/// 下载**合并音频**（`/trim/<name>`）→ 手机端解密 → 落盘。
 ///
 /// 与完整录音同一套加密规则：整个文件从 offset 0 XOR。
 /// 上传/下载全程密文，绝不经明文。
-Future<File> downloadMerged(
+Future<File> downloadTrimmed(
   SenderApi api,
   String name, {
   void Function(int received, int total)? onProgress,
   int? ts,
   String xorKey = kXorKey,
 }) async {
-  final raw = await api.downloadMerged(name, onProgress: onProgress);
+  final raw = await api.downloadTrimmed(name, onProgress: onProgress);
   final plain = xorBytes(raw, offset: 0, key: xorKey);
   final wav = fixWav(plain) ?? plain;
 

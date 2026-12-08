@@ -4,7 +4,8 @@ import 'src/connect_page.dart';
 import 'src/live_config.dart';
 import 'src/live_engine.dart';
 import 'src/live_page.dart';
-import 'src/merged_page.dart';
+import 'src/log_view_page.dart';
+import 'src/trimmed_page.dart';
 import 'src/protocol.dart';
 import 'src/recordings_page.dart';
 import 'src/remote_conf_page.dart';
@@ -16,7 +17,7 @@ import 'src/xor_codec.dart';
 
 export 'src/live_config.dart' show LiveConfig, LiveConfigStore;
 export 'src/live_engine.dart'
-    show LiveEngine, LiveState, downloadMerged, stampName, tsFromName;
+    show LiveEngine, LiveState, downloadTrimmed, stampName, tsFromName;
 export 'src/protocol.dart';
 export 'src/sender_api.dart' show RemoteItem, SenderApi, SenderHost;
 export 'src/sender_conf.dart'
@@ -89,10 +90,10 @@ class LiveAudio {
   }
 
   /// 打开**会议录音页**（合并后的精华音频，推荐主入口）。
-  static Future<void> openMerged(BuildContext context, SenderHost host) {
+  static Future<void> openTrimmed(BuildContext context, SenderHost host) {
     return Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => MergedPage(
+        builder: (_) => TrimmedPage(
           api: SenderApi(host),
           xorKey: config.value.xorKey,
         ),
@@ -117,6 +118,18 @@ class LiveAudio {
     return Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => RemoteConfPage(host: host),
+      ),
+    );
+  }
+
+  /// 打开日志查看页（横屏，日志加密传输 + 本地解密）。
+  static Future<void> openLogView(BuildContext context, SenderHost host) {
+    return Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LogViewPage(
+          api: SenderApi(host),
+          xorKey: config.value.xorKey,
+        ),
       ),
     );
   }

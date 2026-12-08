@@ -208,18 +208,18 @@ class SenderApi {
   /// 5 秒明文切片列表。
   Future<(String, List<RemoteItem>)> plainList() => _listJson('/plain/list');
 
-  /// 合并后的完整会议音频列表（`/merged/list`）。
+  /// 合并后的完整会议音频列表（`/trim/list`）。
   ///
   /// 发送端返回里还带一个 `status` 字段，说明当前正在拼的那一段有多长、
   /// 静音累计多少秒（用来显示"正在录制中"）。
-  Future<(List<RemoteItem>, Map<String, dynamic>)> mergedList() async {
+  Future<(List<RemoteItem>, Map<String, dynamic>)> trimList() async {
     final c = _client();
     try {
       final req =
-          await c.getUrl(Uri.parse('${host.baseUrl}/merged/list')).timeout(timeout);
+          await c.getUrl(Uri.parse('${host.baseUrl}/trim/list')).timeout(timeout);
       final resp = await req.close().timeout(timeout);
       if (resp.statusCode != 200) {
-        throw HttpException('HTTP ${resp.statusCode} /merged/list');
+        throw HttpException('HTTP ${resp.statusCode} /trim/list');
       }
       final text = await resp.transform(utf8.decoder).join().timeout(timeout);
       final map = jsonDecode(text) as Map<String, dynamic>;
@@ -289,10 +289,17 @@ class SenderApi {
           {void Function(int, int)? onProgress}) =>
       _download('/raw/${Uri.encodeComponent(name)}', onProgress: onProgress);
 
-  /// 下载**合并音频的密文**（`/merged/<name>`）。
+  /// 下载**裁剪后音频的密文**（`/trim/<name>`）。
   ///
   /// 与 `/raw/` 同一套加密：整个文件从 offset 0 XOR。
-  Future<Uint8List> downloadMerged(String name,
+  Future<Uint8List> downloadTrimmed(String name,
           {void Function(int, int)? onProgress}) =>
-      _download('/merged/${Uri.encodeComponent(name)}', onProgress: onProgress);
+      _download('/trim/${Uri.encodeComponent(name)}', onProgress: onProgress);
+
+  /// 通用下载：给定完整路径（如 `/log/enc`）拿原始字节。
+  ///
+  /// 日志接口用它（日志也是加密下发的，调用方负责解密）。
+  Future<Uint8List> downloadRawPath(String path,
+          {void Function(int, int)? onProgress}) =>
+      _download(path, onProgress: onProgress);
 }

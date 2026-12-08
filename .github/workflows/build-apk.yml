@@ -58,12 +58,14 @@ jobs:
       - name: 拉取依赖
         run: flutter pub get
 
-      - name: 编译 Debug APK
-        run: flutter build apk --debug
+      - name: 编译 Release APK（仅实体机，不打模拟器架构）
+        # --target-platform android-arm64：只打真机最常见的 64 位 ARM
+        # --split-per-abi 关掉：单个通用包，安装简单
+        run: flutter build apk --release --target-platform android-arm64
 
       - name: 上传 APK（可下载）
         uses: actions/upload-artifact@v4
         with:
-          name: 接收-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: 接收-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30

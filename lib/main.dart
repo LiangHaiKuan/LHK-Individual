@@ -118,6 +118,12 @@ class _HomePageState extends State<HomePage> {
               subtitle: const Text('远程修改发送端参数'),
               onTap: () => Navigator.pop(ctx, 'conf'),
             ),
+            ListTile(
+              leading: const Icon(Icons.article_outlined, color: Colors.teal),
+              title: const Text('查看日志'),
+              subtitle: const Text('横屏看发送端在干什么'),
+              onTap: () => Navigator.pop(ctx, 'log'),
+            ),
             const SizedBox(height: 8),
           ],
         ),
@@ -126,7 +132,7 @@ class _HomePageState extends State<HomePage> {
     if (choice == null || !mounted) return;
     switch (choice) {
       case 'merged':
-        await LiveAudio.openMerged(context, host);
+        await LiveAudio.openTrimmed(context, host);
         break;
       case 'live':
         await LiveAudio.openLive(context, host);
@@ -136,6 +142,9 @@ class _HomePageState extends State<HomePage> {
         break;
       case 'conf':
         await LiveAudio.openRemoteConf(context, host);
+        break;
+      case 'log':
+        await LiveAudio.openLogView(context, host);
         break;
     }
   }

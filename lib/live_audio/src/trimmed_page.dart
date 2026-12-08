@@ -7,29 +7,29 @@ import 'audio_exporter.dart';
 import 'live_engine.dart';
 import 'sender_api.dart';
 
-/// 会议录音页（合并后的精华音频）。
+/// 会议录音页（裁剪后的精华音频）。
 ///
-/// 发送端把 VAD 录到的内容去掉静音、接缝做 crossfade，合并成一条条
-/// 「只含有人说话内容」的完整音频。本页负责：
-/// - 列出这些合并音频（含"正在录制中"的实时状态）
+/// 发送端把 VAD 录的原始录音去掉超过阈值的静音、接缝做 crossfade，
+/// 产出只含有人说话内容的音频。本页负责：
+/// - 列出裁剪后的音频 + 发送端裁剪器状态
 /// - 下载（**全程密文**，手机端 XOR 解密）
 /// - 播放 / 导出
 /// - 长按多选 → 批量下载 / 批量导出
-class MergedPage extends StatefulWidget {
+class TrimmedPage extends StatefulWidget {
   final SenderApi api;
   final String xorKey;
 
-  const MergedPage({
+  const TrimmedPage({
     super.key,
     required this.api,
     this.xorKey = 'lhklhklhk',
   });
 
   @override
-  State<MergedPage> createState() => _MergedPageState();
+  State<TrimmedPage> createState() => _TrimmedPageState();
 }
 
-class _MergedPageState extends State<MergedPage> {
+class _TrimmedPageState extends State<TrimmedPage> {
   bool _loading = true;
   String? _error;
   List<RemoteItem> _items = [];
@@ -68,7 +68,7 @@ class _MergedPageState extends State<MergedPage> {
       _error = null;
     });
     try {
-      final (items, status) = await widget.api.mergedList();
+      final (items, status) = await widget.api.trimList();
       if (!mounted) return;
       setState(() {
         _items = items.reversed.toList(); // 新的在前
@@ -93,7 +93,7 @@ class _MergedPageState extends State<MergedPage> {
     if (_progress.containsKey(it.name)) return;
     setState(() => _progress[it.name] = -1);
     try {
-      final f = await downloadMerged(
+      final f = await downloadTrimmed(
         widget.api,
         it.name,
         ts: it.ts > 0 ? it.ts : tsFromName(it.name),
@@ -269,7 +269,7 @@ class _MergedPageState extends State<MergedPage> {
               padding: EdgeInsets.symmetric(vertical: 60),
               child: Center(
                 child: Text(
-                  '还没有合并音频\n\n发送端检测到人说话才会开始拼，\n说完并静默一段时间后自动生成一条。',
+                  '还没有裁剪后的录音\n\n需要满足两个条件才会自动开始：\n① VAD 没在录音  ② 鼠标静止几分钟\n裁完会出现在这里。',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: Colors.grey),
                 ),
@@ -282,16 +282,18 @@ class _MergedPageState extends State<MergedPage> {
     );
   }
 
-  /// 顶部状态卡：显示发送端正在拼的那一段。
+  /// 顶部状态卡：显示发送端裁剪器的实时状态。
   Widget _buildStatusCard() {
-    final active = _status['active'] == true;
-    final ms = (_status['ms'] as num?)?.toInt() ?? 0;
-    final gapS = (_status['gap_s'] as num?)?.toDouble() ?? 0;
-    final gapLimit = (_status['gap_limit_s'] as num?)?.toDouble() ?? 5;
+    final busy = _status['busy'] == true;
+    final waiting = (_status['waiting'] as num?)?.toInt() ?? 0;
+    final doneCount = (_status['state_done'] as num?)?.toInt() ?? 0;
+    final idleSec = (_status['idle_seconds'] as num?)?.toInt() ?? 180;
+    final lastStop = (_status['last_stop'] as String?) ?? '';
+    final current = (_status['current'] as String?) ?? '';
 
     return Card(
-      color: active
-          ? Colors.green.withOpacity(0.08)
+      color: busy
+          ? Colors.blue.withOpacity(0.08)
           : Colors.grey.withOpacity(0.08),
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -301,59 +303,61 @@ class _MergedPageState extends State<MergedPage> {
             Row(
               children: [
                 Icon(
-                  active ? Icons.fiber_manual_record : Icons.pause_circle,
-                  color: active ? Colors.red : Colors.grey,
+                  busy ? Icons.content_cut : Icons.pause_circle_outline,
+                  color: busy ? Colors.blue : Colors.grey,
                   size: 18,
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  active ? '正在录制中' : '待机（无人说话）',
+                  busy ? '正在裁剪' : '待机',
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
-                    color: active ? Colors.green.shade800 : Colors.grey,
+                    color: busy ? Colors.blue.shade800 : Colors.grey.shade700,
                   ),
                 ),
                 const Spacer(),
-                if (active)
-                  Text(
-                    _fmtDur(ms),
-                    style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        fontFamily: 'monospace'),
+                if (waiting > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text('待裁 $waiting',
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.orange)),
                   ),
               ],
             ),
-            if (active) ...[
-              const SizedBox(height: 8),
-              // 静音进度：快到阈值时会自动收尾
-              Row(
-                children: [
-                  const Text('静音',
-                      style: TextStyle(fontSize: 11, color: Colors.grey)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: LinearProgressIndicator(
-                      value: gapLimit > 0 ? (gapS / gapLimit).clamp(0.0, 1.0) : 0,
-                      minHeight: 4,
-                      backgroundColor: Colors.grey.shade300,
-                      color: gapS > gapLimit * 0.7
-                          ? Colors.orange
-                          : Colors.blue,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text('${gapS.toStringAsFixed(1)}/${gapLimit.toStringAsFixed(0)}s',
-                      style: const TextStyle(
-                          fontSize: 11, color: Colors.grey)),
-                ],
-              ),
+            if (busy && current.isNotEmpty) ...[
               const SizedBox(height: 6),
-              Text(
-                '超过 ${gapLimit.toStringAsFixed(0)} 秒没声音就自动生成一条',
-                style: const TextStyle(fontSize: 10, color: Colors.grey),
-              ),
+              Text(current,
+                  style: const TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      color: Colors.grey)),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.check_circle_outline,
+                    size: 13, color: Colors.green),
+                const SizedBox(width: 4),
+                Text('已裁剪 $doneCount 个',
+                    style: const TextStyle(fontSize: 11)),
+                const SizedBox(width: 12),
+                const Icon(Icons.mouse, size: 13, color: Colors.grey),
+                const SizedBox(width: 4),
+                Text('鼠标静止 ${idleSec}s 才开工',
+                    style: const TextStyle(fontSize: 11, color: Colors.grey)),
+              ],
+            ),
+            if (lastStop.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text('上次：$lastStop',
+                  style: const TextStyle(fontSize: 10, color: Colors.grey)),
             ],
           ],
         ),
