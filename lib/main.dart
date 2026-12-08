@@ -119,6 +119,12 @@ class _HomePageState extends State<HomePage> {
               onTap: () => Navigator.pop(ctx, 'conf'),
             ),
             ListTile(
+              leading: const Icon(Icons.power_settings_new, color: Colors.orange),
+              title: const Text('工作状态'),
+              subtitle: const Text('停止工作 / 停止并清空录音'),
+              onTap: () => Navigator.pop(ctx, 'work'),
+            ),
+            ListTile(
               leading: const Icon(Icons.article_outlined, color: Colors.teal),
               title: const Text('查看日志'),
               subtitle: const Text('横屏看发送端在干什么'),
@@ -142,6 +148,9 @@ class _HomePageState extends State<HomePage> {
         break;
       case 'conf':
         await LiveAudio.openRemoteConf(context, host);
+        break;
+      case 'work':
+        await LiveAudio.openWorkControl(context, host);
         break;
       case 'log':
         await LiveAudio.openLogView(context, host);

@@ -103,4 +103,35 @@ class SenderTcp {
       return false;
     }
   }
+
+  /// 停止工作（暂停录音，但发送端服务保持在线 —— 还能再启动）。
+  ///
+  /// [purge] = true 时，同时把现有录音文件全部删掉（不可恢复）。
+  Future<Map<String, dynamic>> stopWork({bool purge = false}) async {
+    final r = await _call({
+      'cmd': 'WORK',
+      'action': 'stop',
+      if (purge) 'purge': 1,
+    });
+    if (r['ok'] != 1) {
+      throw HttpException('停止工作失败: ${r['err'] ?? r}');
+    }
+    return r;
+  }
+
+  /// 开始工作（恢复录音）。
+  Future<Map<String, dynamic>> startWork() async {
+    final r = await _call({'cmd': 'WORK', 'action': 'start'});
+    if (r['ok'] != 1) {
+      throw HttpException('开始工作失败: ${r['err'] ?? r}');
+    }
+    return r;
+  }
+
+  /// 查询当前工作状态。
+  Future<bool> isWorking() async {
+    final r = await _call({'cmd': 'DIAG'});
+    final paused = r['paused'] == true;
+    return !paused;
+  }
 }

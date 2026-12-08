@@ -6,6 +6,7 @@ import 'src/live_engine.dart';
 import 'src/live_page.dart';
 import 'src/log_view_page.dart';
 import 'src/trimmed_page.dart';
+import 'src/work_control_page.dart';
 import 'src/protocol.dart';
 import 'src/recordings_page.dart';
 import 'src/remote_conf_page.dart';
@@ -117,6 +118,15 @@ class LiveAudio {
     return Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => RemoteConfPage(host: host),
+      ),
+    );
+  }
+
+  /// 打开工作状态控制页（停止 / 开始 / 停止并清空）。
+  static Future<void> openWorkControl(BuildContext context, SenderHost host) {
+    return Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => WorkControlPage(tcp: SenderTcp(host.ip, port: host.port)),
       ),
     );
   }
