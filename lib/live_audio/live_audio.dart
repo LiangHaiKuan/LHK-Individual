@@ -126,7 +126,14 @@ class LiveAudio {
   static Future<void> openWorkControl(BuildContext context, SenderHost host) {
     return Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => WorkControlPage(tcp: SenderTcp(host.ip, port: host.port)),
+        // ★ 必须用 TCP 端口（kFilePort = 47801），不能用 host.port！
+        //
+        // host.port 是扫描/连接时用的端口，通常是 HTTP 的 47803。
+        // DIAG 是 TCP 协议命令，发到 HTTP 端口会被当成非法请求，
+        // 服务端返回一个 HTML 错误页 → 手机端 JSON 解析失败：
+        //   FormatException: Unexpected character (at character 1)
+        //   <!DOCTYPE HTML PUBLIC ...
+        builder: (_) => WorkControlPage(tcp: SenderTcp(host.ip)),
       ),
     );
   }
