@@ -77,8 +77,18 @@ class _HomePageState extends State<HomePage> {
     final choice = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      // ★ 关键：内容可能超过屏幕高度，必须是可滚动的
+      //
+      // 之前用 Column + mainAxisSize.min，选项一多（6 个）就会顶到屏幕外，
+      // 底部那几个（工作状态 / 查看日志）被挤出去，表现为"点了没反应"
+      // 或"看不见"。改成 Column + Flexible + ListView 就能正常滚动。
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.75,
+          ),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
@@ -94,6 +104,12 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             const Divider(height: 1),
+            // ★ 选项区可滚动：选项再多也不会被切掉
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                children: [
             ListTile(
               leading: const Icon(Icons.auto_awesome, color: Colors.deepPurple),
               title: const Text('会议录音'),
@@ -130,8 +146,12 @@ class _HomePageState extends State<HomePage> {
               subtitle: const Text('横屏看发送端在干什么'),
               onTap: () => Navigator.pop(ctx, 'log'),
             ),
+                ],
+              ),
+            ),
             const SizedBox(height: 8),
           ],
+        ),
         ),
       ),
     );
