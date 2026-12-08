@@ -85,6 +85,14 @@ class SenderApi {
     return c;
   }
 
+  /// 给请求加上 token 头。
+  ///
+  /// 发送端开了 `token_auth` 后，没有这个头一律 401。
+  /// token 由 xor_key 派生（和发送端同一算法），不需要用户输入。
+  static void _auth(HttpClientRequest req) {
+    req.headers.set('X-Token', kToken);
+  }
+
   /// 健康检查：返回 true 表示这个 IP:port 确实是发送端。
   static Future<bool> ping(String ip,
       {int port = kHttpPort, Duration timeout = const Duration(seconds: 2)}) async {
@@ -94,6 +102,7 @@ class SenderApi {
       final req = await c
           .getUrl(Uri.parse('http://$ip:$port/ping'))
           .timeout(timeout);
+      _auth(req);
       final resp = await req.close().timeout(timeout);
       if (resp.statusCode != 200) return false;
       final body = await resp
@@ -183,6 +192,7 @@ class SenderApi {
     final c = _client();
     try {
       final req = await c.getUrl(Uri.parse('${host.baseUrl}$path')).timeout(timeout);
+      _auth(req);
       final resp = await req.close().timeout(timeout);
       if (resp.statusCode != 200) {
         throw HttpException('HTTP ${resp.statusCode} $path');
@@ -217,6 +227,7 @@ class SenderApi {
     try {
       final req =
           await c.getUrl(Uri.parse('${host.baseUrl}/trim/list')).timeout(timeout);
+      _auth(req);
       final resp = await req.close().timeout(timeout);
       if (resp.statusCode != 200) {
         throw HttpException('HTTP ${resp.statusCode} /trim/list');
@@ -241,6 +252,7 @@ class SenderApi {
     final c = _client();
     try {
       final req = await c.getUrl(Uri.parse('${host.baseUrl}$path')).timeout(timeout);
+      _auth(req);
       final resp = await req.close().timeout(timeout);
       if (resp.statusCode != 200) {
         throw HttpException('HTTP ${resp.statusCode} $path');
@@ -302,4 +314,33 @@ class SenderApi {
   Future<Uint8List> downloadRawPath(String path,
           {void Function(int, int)? onProgress}) =>
       _download(path, onProgress: onProgress);
+
+  /// 清空发送端的全部录音文件（`/purge`）。
+  ///
+  /// ## 只删录音，不动别的
+  /// 发送端会删掉 Seg / Live / LivePlain / Trim 四个目录里的所有文件，
+  /// **不删程序、不删配置、不删日志**。
+  ///
+  /// ## 不可逆
+  /// 删除没有回收站，调用方必须做二次确认。
+  ///
+  /// 返回：`{'files': 删了几个, 'freed_mb': 释放多少MB, 'dirs': [...]}`
+  Future<Map<String, dynamic>> purgeRecordings() async {
+    final c = _client();
+    try {
+      final req = await c
+          .getUrl(Uri.parse('${host.baseUrl}/purge'))
+          .timeout(const Duration(seconds: 60));
+      _auth(req);
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      final text = await resp.transform(utf8.decoder).join();
+      final map = jsonDecode(text) as Map<String, dynamic>;
+      if (map['ok'] != 1) {
+        throw Exception(map['err'] ?? '清空失败');
+      }
+      return map;
+    } finally {
+      c.close(force: true);
+    }
+  }
 }

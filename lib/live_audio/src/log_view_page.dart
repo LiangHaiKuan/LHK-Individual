@@ -106,6 +106,7 @@ class _LogViewPageState extends State<LogViewPage> {
           'Host: ${widget.ip}:${widget.port}\r\n'
           'Connection: keep-alive\r\n'
           'Accept: */*\r\n'
+          'X-Token: $kToken\r\n'
           '\r\n');
       await sock.flush();
 

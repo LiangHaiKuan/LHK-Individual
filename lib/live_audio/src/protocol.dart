@@ -7,6 +7,21 @@ library;
 /// 发送端 config.ini 的 `xor_key` 可以覆盖它，两边要保持一致。
 const String kXorKey = 'lhklhklhk';
 
+/// 访问令牌（发送端 token 认证用）。
+///
+/// ## 怎么来的
+/// 不额外配置，从 [kXorKey] 派生：
+/// ```
+/// token = sha256(xor_key).hexdigest()[:16]
+/// ```
+/// 与发送端 `proto.derive_token()` 同一算法，所以只要口令一致，
+/// 两端 token 自动一致，不会出现"配错了连不上"。
+///
+/// ## 现值说明
+/// 这里**写死**了 `kXorKey = 'lhklhklhk'` 对应的结果。
+/// 如果以后要改口令，必须同步改这个值（或者改成运行时计算）。
+const String kToken = '97f9bfab62581902';
+
 /// 采样率（发送端 `proto.py: SAMPLE_RATE`）。
 const int kSampleRate = 16000;
 

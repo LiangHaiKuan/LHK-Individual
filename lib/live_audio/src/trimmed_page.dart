@@ -174,6 +174,89 @@ class _TrimmedPageState extends State<TrimmedPage> {
     return RemoteItem(name: name, ts: 0, size: 0, ms: 0);
   }
 
+  /// 二次确认后清空发送端全部录音。
+  ///
+  /// 删除不可逆，所以要求两件事：
+  /// 1. 弹窗明确说明删什么、不删什么
+  /// 2. 必须**输入"删除"两个字**才能确认（防误触）
+  Future<void> _confirmPurge() async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded,
+            color: Colors.red, size: 40),
+        title: const Text('清空发送端录音'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '将从发送端删除：',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            const Text('· 原始录音（Seg）\n'
+                '· 5 秒切片（Live）\n'
+                '· 裁剪后音频（Trim）\n'
+                '· 裁剪进度表'),
+            const SizedBox(height: 10),
+            const Text(
+              '不删除：程序本身、配置文件、日志。',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              '⚠️ 删除不可恢复，没有回收站。',
+              style: TextStyle(color: Colors.red, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              decoration: const InputDecoration(
+                labelText: '输入「删除」以确认',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: ctrl,
+            builder: (_, v, __) => FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: v.text.trim() == '删除'
+                  ? () => Navigator.pop(ctx, true)
+                  : null,
+              child: const Text('确认删除'),
+            ),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+
+    if (ok != true) return;
+
+    try {
+      final r = await widget.api.purgeRecordings();
+      final n = r['files'] ?? 0;
+      final mb = r['freed_mb'] ?? 0;
+      _snack('已删除 $n 个文件，释放 $mb MB');
+      // 本地已下载的也清掉（避免列表里还显示"已下载"）
+      _local.clear();
+      await _load();
+    } catch (e) {
+      _snack('清空失败：$e');
+    }
+  }
+
   void _snack(String s) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
@@ -204,10 +287,25 @@ class _TrimmedPageState extends State<TrimmedPage> {
               }),
             )
           else
-            IconButton(
-              tooltip: '刷新',
-              icon: const Icon(Icons.refresh),
-              onPressed: _loading ? null : _load,
+            PopupMenuButton<String>(
+              tooltip: '更多',
+              onSelected: (v) async {
+                if (v == 'purge') await _confirmPurge();
+                if (v == 'reload') await _load();
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'reload', child: Text('刷新列表')),
+                PopupMenuItem(
+                  value: 'purge',
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_forever, size: 18, color: Colors.red),
+                      SizedBox(width: 8),
+                      Text('清空发送端录音', style: TextStyle(color: Colors.red)),
+                    ],
+                  ),
+                ),
+              ],
             ),
         ],
       ),
