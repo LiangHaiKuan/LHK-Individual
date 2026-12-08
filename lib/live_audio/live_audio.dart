@@ -95,7 +95,6 @@ class LiveAudio {
       MaterialPageRoute(
         builder: (_) => TrimmedPage(
           api: SenderApi(host),
-          xorKey: config.value.xorKey,
         ),
       ),
     );
@@ -107,7 +106,6 @@ class LiveAudio {
       MaterialPageRoute(
         builder: (_) => RecordingsPage(
           api: SenderApi(host),
-          xorKey: config.value.xorKey,
         ),
       ),
     );
@@ -129,7 +127,6 @@ class LiveAudio {
         builder: (_) => LogViewPage(
           ip: host.ip,
           port: host.port,
-          xorKey: config.value.xorKey,
         ),
       ),
     );

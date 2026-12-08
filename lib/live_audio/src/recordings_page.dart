@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'audio_bar.dart';
+import 'protocol.dart';
 import 'audio_exporter.dart';
 import 'live_engine.dart';
 import 'sender_api.dart';
@@ -17,12 +18,10 @@ import 'sender_tcp.dart';
 /// - **长按** 多选 → 批量下载 / 批量导出
 class RecordingsPage extends StatefulWidget {
   final SenderApi api;
-  final String xorKey;
 
   const RecordingsPage({
     super.key,
     required this.api,
-    this.xorKey = 'lhklhklhk',
   });
 
   @override
@@ -123,7 +122,7 @@ class _RecordingsPageState extends State<RecordingsPage> {
         widget.api,
         it.name,
         ts: it.ts > 0 ? it.ts : tsFromName(it.name),
-        xorKey: widget.xorKey,
+        xorKey: kXorKey,
         onProgress: (got, total) {
           if (!mounted) return;
           if (total > 0) {

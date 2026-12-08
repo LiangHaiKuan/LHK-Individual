@@ -3,7 +3,19 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
-/// 实时监听相关配置（落盘到 App 私有目录，跨启动保持）。
+/// 应用配置（落盘到 App 私有目录，跨启动保持）。
+///
+/// ## ⚠️ 加密口令不在这里
+///
+/// XOR 口令是**硬编码在代码里的常量**（`protocol.dart: kXorKey`），
+/// 不写进配置文件、不在任何界面上显示、也不允许用户修改。
+///
+/// 原因：
+/// - 口令一旦能被 UI 看到，就暴露了整个加密体系
+/// - 落到 json 里就是明文存盘，反而多一个泄漏点
+/// - 用户明确表示"没有修改口令的需求"
+///
+/// 所以本配置文件只存 IP、端口、音量这些**非敏感**参数。
 class LiveConfig {
   /// 上次选定的发送端 IP（空 = 还没选过）。
   String ip;
@@ -11,16 +23,10 @@ class LiveConfig {
   /// 下载端口（发送端 `http_port`，默认 47803）。
   int port;
 
-  /// XOR 口令（发送端 config.ini 的 `xor_key`，默认 `lhklhklhk`）。
-  String xorKey;
-
-  /// 实时听走哪条路：`enc` = 加密切片（本地解），`plain` = 明文切片（直连播）。
+  /// 实时听走哪条路：`enc` = 加密切片（本地解），`plain` = 明文切片（仅调试）。
   String liveMode;
 
   /// 轮询间隔毫秒。
-  ///
-  /// 发送端每 5 秒落一片，所以 1500ms 轮询足够及时发现新片，
-  /// 又不会把发送端刷得太频繁。
   int pollMs;
 
   /// 播放增益（1.0 = 原始，>1.0 = 放大）。手机音量满还不够响时用。
@@ -29,7 +35,6 @@ class LiveConfig {
   LiveConfig({
     this.ip = '',
     this.port = 47803,
-    this.xorKey = 'lhklhklhk',
     this.liveMode = 'enc',
     this.pollMs = 1500,
     this.gain = 1.0,
@@ -38,7 +43,6 @@ class LiveConfig {
   Map<String, dynamic> toJson() => {
         'ip': ip,
         'port': port,
-        'xorKey': xorKey,
         'liveMode': liveMode,
         'pollMs': pollMs,
         'gain': gain,
@@ -47,7 +51,6 @@ class LiveConfig {
   factory LiveConfig.fromJson(Map<String, dynamic> j) => LiveConfig(
         ip: (j['ip'] as String?) ?? '',
         port: (j['port'] as num?)?.toInt() ?? 47803,
-        xorKey: (j['xorKey'] as String?) ?? 'lhklhklhk',
         liveMode: (j['liveMode'] as String?) ?? 'enc',
         pollMs: (j['pollMs'] as num?)?.toInt() ?? 1500,
         gain: (j['gain'] as num?)?.toDouble() ?? 1.0,
@@ -77,8 +80,7 @@ class LiveConfigStore {
       if (await f.exists()) {
         final txt = await f.readAsString();
         if (txt.trim().isNotEmpty) {
-          _cfg = LiveConfig.fromJson(
-              jsonDecode(txt) as Map<String, dynamic>);
+          _cfg = LiveConfig.fromJson(jsonDecode(txt) as Map<String, dynamic>);
         }
       }
     } catch (_) {

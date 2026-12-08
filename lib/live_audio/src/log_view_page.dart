@@ -30,13 +30,11 @@ import 'xor_codec.dart';
 class LogViewPage extends StatefulWidget {
   final String ip;
   final int port;
-  final String xorKey;
 
   const LogViewPage({
     super.key,
     required this.ip,
     required this.port,
-    this.xorKey = kXorKey,
   });
 
   @override
@@ -111,7 +109,7 @@ class _LogViewPageState extends State<LogViewPage> {
           '\r\n');
       await sock.flush();
 
-      final parser = _LogParser(widget.xorKey);
+      final parser = _LogParser(kXorKey);
 
       _sub = sock.listen(
         (data) {
@@ -162,38 +160,43 @@ class _LogViewPageState extends State<LogViewPage> {
 
   void _appendText(String chunk) {
     if (_disposed || chunk.isEmpty) return;
-    _partial += chunk;
 
-    final parts = _partial.split('\n');
-    if (parts.length <= 1) return; // 还没收到完整的一行
-    _partial = parts.removeLast();
-
-    var added = 0;
+    // ★ 处理"当前行还没换行"的情况
+    //
+    // 状态行是逐字符追加的（`[录音中 ...] ..2..2`），可能很久没有换行。
+    // 如果只在收到 \n 时才更新，最后一段会一直不显示。
+    // 所以把 [_partial] 当作"正在增长的一行"，实时反映到界面上。
     setState(() {
+      _partial += chunk;
+
+      final parts = _partial.split('\n');
+      _partial = parts.removeLast();   // 最后一段是还没结束的当前行
+
       for (final p in parts) {
-        final line = p.replaceAll('\r', '');
+        final line = p.replaceAll('\r', '').trimRight();
         if (line.isEmpty) continue;
         _lines.add(line);
-        added++;
       }
       final over = _lines.length - _maxLines;
       if (over > 0) _lines.removeRange(0, over);
     });
 
-    if (added > 0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!_scroll.hasClients) return;
-        final bottom = _scroll.position.pixels >=
-            _scroll.position.maxScrollExtent - 80;
-        if (bottom) _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      });
-    }
+    // 自动滚到底
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final bottom =
+          _scroll.position.pixels >= _scroll.position.maxScrollExtent - 80;
+      if (bottom) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    });
   }
 
   // ══════════════════ UI ══════════════════
 
   List<String> get _visible {
-    var ls = _lines;
+    // 把"正在增长但还没换行"的当前行也带上
+    var ls = _partial.trim().isEmpty
+        ? List<String>.from(_lines)
+        : (List<String>.from(_lines)..add(_partial.trimRight()));
     if (_onlyKey) {
       // "只看关键"模式才过滤。默认不过滤，状态行和点点点都会显示。
       const skip = ['mic status', 'UDP 包处理', 'DEBUG'];

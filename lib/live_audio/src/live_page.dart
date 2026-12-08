@@ -56,7 +56,6 @@ class _LivePageState extends State<LivePage> {
     _engine?.dispose();
     _engine = LiveEngine(
       api: widget.api,
-      xorKey: widget.store.value.xorKey,
       mode: _encMode ? 'enc' : 'plain',
       pollMs: widget.store.value.pollMs,
       gain: 1.0,

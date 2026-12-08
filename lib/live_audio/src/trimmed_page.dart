@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import 'audio_bar.dart';
+import 'protocol.dart';
 import 'audio_exporter.dart';
 import 'live_engine.dart';
 import 'sender_api.dart';
@@ -17,12 +18,10 @@ import 'sender_api.dart';
 /// - 长按多选 → 批量下载 / 批量导出
 class TrimmedPage extends StatefulWidget {
   final SenderApi api;
-  final String xorKey;
 
   const TrimmedPage({
     super.key,
     required this.api,
-    this.xorKey = 'lhklhklhk',
   });
 
   @override
@@ -92,7 +91,7 @@ class _TrimmedPageState extends State<TrimmedPage> {
         widget.api,
         it.name,
         ts: it.ts > 0 ? it.ts : tsFromName(it.name),
-        xorKey: widget.xorKey,
+        xorKey: kXorKey,
         onProgress: (got, total) {
           if (!mounted || total <= 0) return;
           setState(() => _progress[it.name] = got / total);
