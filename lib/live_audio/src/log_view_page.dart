@@ -195,7 +195,8 @@ class _LogViewPageState extends State<LogViewPage> {
   List<String> get _visible {
     var ls = _lines;
     if (_onlyKey) {
-      const skip = ['心跳', 'mic status', 'UDP 包处理', '准实时切片', 'DEBUG'];
+      // "只看关键"模式才过滤。默认不过滤，状态行和点点点都会显示。
+      const skip = ['mic status', 'UDP 包处理', 'DEBUG'];
       ls = ls.where((l) {
         for (final w in skip) {
           if (l.contains(w)) return false;
@@ -324,6 +325,10 @@ class _LogViewPageState extends State<LogViewPage> {
         itemBuilder: (_, i) {
           final l = lines[i];
           Color c = const Color(0xFFD4D4D4);
+          // 状态行（[录音中 ...] ....2..2）用青色，和普通日志区分
+          if (l.trimLeft().startsWith('[') || l.contains(']') && l.contains('..')) {
+            c = const Color(0xFF7FD3E0);
+          }
           if (l.contains('ERROR') ||
               l.contains('错误') ||
               l.contains('失败')) {
