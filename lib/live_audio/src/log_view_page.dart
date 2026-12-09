@@ -358,7 +358,7 @@ class _LogViewPageState extends State<LogViewPage> {
               );
             },
           ),
-        );
+        ),
         // ★ 右下角"跳到最新"按钮。
         //   日志一长，往上翻看历史时新内容就不会自动跟了，
         //   有个按钮能一键拉回底部，比一直划屏幕省事。

@@ -53,7 +53,7 @@ export 'src/xor_codec.dart' show xorBytes, xorInPlace;
 /// ## 加密说明（与发送端对齐）
 ///
 /// 发送端 `proto.py` 只有一种加密：**XOR 循环异或**，口令 `xor_key`
-/// （config.ini 里默认 `lhklhklhk`）。5 秒切片整片从 offset 0 加密。
+/// （见 protocol.dart 的 kXorKey）。5 秒切片整片从 offset 0 加密。
 /// 之前 uni-app 卡死是因为 JS/Native 桥接编组 16 万个元素，
 /// **不是算法慢**——Dart 里同样的 XOR 只要 2~3ms。
 ///
