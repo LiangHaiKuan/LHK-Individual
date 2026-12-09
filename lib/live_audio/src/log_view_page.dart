@@ -320,42 +320,85 @@ class _LogViewPageState extends State<LogViewPage> {
       );
     }
 
-    return Scrollbar(
-      controller: _scroll,
-      child: ListView.builder(
-        controller: _scroll,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        itemCount: lines.length,
-        itemBuilder: (_, i) {
-          final l = lines[i];
-          Color c = const Color(0xFFD4D4D4);
-          // 状态行（[录音中 ...] ....2..2）用青色，和普通日志区分
-          if (l.trimLeft().startsWith('[') || l.contains(']') && l.contains('..')) {
-            c = const Color(0xFF7FD3E0);
-          }
-          if (l.contains('ERROR') ||
-              l.contains('错误') ||
-              l.contains('失败')) {
-            c = const Color(0xFFFF6B6B);
-          } else if (l.contains('WARNING') || l.contains('警告')) {
-            c = const Color(0xFFFFC857);
-          } else if (l.contains('裁剪') || l.contains('INFO')) {
-            c = const Color(0xFF8FE388);
-          }
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 1),
-            child: SelectableText(
-              l,
-              style: TextStyle(
-                fontSize: 11,
-                height: 1.4,
-                fontFamily: 'monospace',
-                color: c,
-              ),
-            ),
-          );
-        },
-      ),
+    return Stack(
+      children: [
+        Scrollbar(
+          controller: _scroll,
+          child: ListView.builder(
+            controller: _scroll,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            itemCount: lines.length,
+            itemBuilder: (_, i) {
+              final l = lines[i];
+              Color c = const Color(0xFFD4D4D4);
+              // 状态行（[录音中 ...] ....2..2）用青色，和普通日志区分
+              if (l.trimLeft().startsWith('[') || l.contains(']') && l.contains('..')) {
+                c = const Color(0xFF7FD3E0);
+              }
+              if (l.contains('ERROR') ||
+                  l.contains('错误') ||
+                  l.contains('失败')) {
+                c = const Color(0xFFFF6B6B);
+              } else if (l.contains('WARNING') || l.contains('警告')) {
+                c = const Color(0xFFFFC857);
+              } else if (l.contains('裁剪') || l.contains('INFO')) {
+                c = const Color(0xFF8FE388);
+              }
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 1),
+                child: SelectableText(
+                  l,
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.4,
+                    fontFamily: 'monospace',
+                    color: c,
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+        // ★ 右下角"跳到最新"按钮。
+        //   日志一长，往上翻看历史时新内容就不会自动跟了，
+        //   有个按钮能一键拉回底部，比一直划屏幕省事。
+        Positioned(
+          right: 16,
+          bottom: 56,
+          child: AnimatedBuilder(
+            animation: _scroll,
+            builder: (_, __) {
+              // 已经在底部就不显示
+              bool atBottom = true;
+              if (_scroll.hasClients) {
+                atBottom = _scroll.position.pixels >=
+                    _scroll.position.maxScrollExtent - 40;
+              }
+              return AnimatedOpacity(
+                opacity: atBottom ? 0.0 : 1.0,
+                duration: const Duration(milliseconds: 200),
+                child: IgnorePointer(
+                  ignoring: atBottom,
+                  child: FloatingActionButton.small(
+                    heroTag: 'logToBottom',
+                    backgroundColor: Colors.teal,
+                    onPressed: () {
+                      if (_scroll.hasClients) {
+                        _scroll.animateTo(
+                          _scroll.position.maxScrollExtent,
+                          duration: const Duration(milliseconds: 250),
+                          curve: Curves.easeOut,
+                        );
+                      }
+                    },
+                    child: const Icon(Icons.arrow_downward, size: 20),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
