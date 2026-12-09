@@ -5,7 +5,7 @@ library;
 
 /// XOR 循对口令（发送端 `proto.py: XOR_KEY`）。
 /// 发送端 config.ini 的 `xor_key` 可以覆盖它，两边要保持一致。
-const String kXorKey = 'q65ljpag7zdvzwbe3mgxeswoeeuwnxuc';
+const String kXorKey = 'lhklhklhk';
 
 /// 访问令牌（发送端 token 认证用）。
 ///
@@ -20,7 +20,7 @@ const String kXorKey = 'q65ljpag7zdvzwbe3mgxeswoeeuwnxuc';
 /// ## 现值说明
 /// 这里写死了 `kXorKey` 对应的结果：sha256(kXorKey).hexdigest()[:16]
 /// 如果以后要改口令，必须同步改这个值（或者改成运行时计算）。
-const String kToken = 'a21214b38b0c7530';
+const String kToken = '97f9bfab62581902';
 
 /// 采样率（发送端 `proto.py: SAMPLE_RATE`）。
 const int kSampleRate = 16000;
