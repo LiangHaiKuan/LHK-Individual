@@ -1,56 +1,67 @@
 import 'package:flutter/material.dart';
 
-import '../core/env.dart';
-import '../sleep/sleep_page.dart';
+import '../sleep/sleep_home_page.dart';
+import '../sleep/sleep_widgets.dart';
 import 'changelog_page.dart';
 import 'debug_page.dart';
 
-/// 首页：**刻意留白**。
+/// 首页 = 睡眠 App 的模块入口。
 ///
-/// 基座本身不做业务，界面越空越好 —— 以后每个项目只往这里放自己的内容，
-/// 调试相关的入口一律收进右上角「⋮」里，不占地方也不干扰业务界面。
-///
-/// 现在这个分支（睡眠APP）的首页直接进睡眠 Demo，不再留白：
-/// 你要的是躺下就能用的东西，多点一下都嫌烦。
+/// 基座原本留白，但睡眠 APP 的界面必须"进来就能点"，不留任何多余层级。
+/// 调试入口（日志/更新记录）收在右上角一个小点里，不干扰业务界面。
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(Env.displayName),
-        actions: <Widget>[
-          PopupMenuButton<String>(
-            tooltip: '更多',
-            icon: const Icon(Icons.more_vert),
-            onSelected: (String value) {
-              if (value == 'debug') {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const DebugPage()),
-                );
-              } else if (value == 'changelog') {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const ChangelogPage()),
-                );
-              }
-            },
-            itemBuilder: (BuildContext context) => const <PopupMenuEntry<String>>[
-              PopupMenuItem<String>(
-                value: 'debug',
-                child: _MenuRow(icon: Icons.bug_report_outlined, text: '调试'),
+      backgroundColor: SleepTheme.bg,
+      body: Stack(
+        children: <Widget>[
+          const SleepHomePage(),
+          // 调试入口：右上角，几乎看不见的一个小点。
+          Positioned(
+            top: 8,
+            right: 4,
+            child: SafeArea(
+              child: PopupMenuButton<String>(
+                tooltip: '更多',
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  Icons.more_vert,
+                  size: 18,
+                  color: SleepTheme.dim.withOpacity(0.45),
+                ),
+                onSelected: (String value) {
+                  if (value == 'debug') {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const DebugPage()),
+                    );
+                  } else if (value == 'changelog') {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                          builder: (_) => const ChangelogPage()),
+                    );
+                  }
+                },
+                itemBuilder: (BuildContext context) =>
+                    const <PopupMenuEntry<String>>[
+                  PopupMenuItem<String>(
+                    value: 'debug',
+                    child: _MenuRow(
+                        icon: Icons.bug_report_outlined, text: '调试'),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'changelog',
+                    child: _MenuRow(icon: Icons.history, text: '更新记录'),
+                  ),
+                ],
               ),
-              PopupMenuItem<String>(
-                value: 'changelog',
-                child: _MenuRow(icon: Icons.history, text: '更新记录'),
-              ),
-            ],
+            ),
           ),
         ],
       ),
-      // 这个分支（睡眠APP）的业务界面就是睡眠页。
-      // 调试入口留在右上角「⋮」里，业务界面保持干净。
-      body: const SleepPage(),
     );
   }
 }

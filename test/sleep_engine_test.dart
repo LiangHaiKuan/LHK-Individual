@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,47 +6,44 @@ import 'package:sleep_guide/sleep/script.dart';
 import 'package:sleep_guide/sleep/tts_synth.dart';
 import 'package:sleep_guide/sleep/wav_builder.dart';
 
-/// 音频引擎的核心逻辑测试。
+/// 音频引擎 + 稿子逻辑的单元测试。
 ///
-/// 这几条测的都是"不测就会出事、出事还听不出来"的地方：
-/// 声道增益算错、4 秒停顿变成 4.2 秒、WAV 头写错导致文件打不开。
+/// 测的都是"不测就会出事、出事还听不出来"的地方：
+/// 声道增益算错、4 秒停顿变成 4.2 秒、WAV 头写错文件打不开、
+/// 数到 100 变成"一百、一百"。
 void main() {
   group('WavBuilder —— 声道与停顿', () {
     test('文件头合法，能被解析回来', () {
       final WavBuilder b = WavBuilder(24000);
-      // 造 100 帧的正弦波
       final Int16List pcm = Int16List(100);
       for (int i = 0; i < 100; i++) {
         pcm[i] = (8000 * (i / 100)).round();
       }
       b.addPcm(pcm, channels: 1, fadeMs: 0);
 
-      final Uint8List bytes = b.build();
-      final PcmData parsed = parseWav(bytes);
-
+      final PcmData parsed = parseWav(b.build());
       expect(parsed.sampleRate, 24000);
-      expect(parsed.channels, 2); // 输出一定是立体声
+      expect(parsed.channels, 2);
       expect(parsed.frames, 100);
     });
 
-    test('左声道推进去，右声道应该明显更小', () {
+    test('推左耳：右声道应该明显更小', () {
       final WavBuilder b = WavBuilder(24000);
       final Int16List pcm = Int16List(200);
       for (int i = 0; i < 200; i++) {
-        pcm[i] = 10000; // 恒定值，方便算
+        pcm[i] = 10000;
       }
       b.addPcm(pcm, channels: 1, gainLeft: 1.0, gainRight: 0.08, fadeMs: 0);
 
       final PcmData parsed = parseWav(b.build());
       final int l = parsed.samples[100].abs();
       final int r = parsed.samples[101].abs();
-
       expect(l, 10000);
-      expect(r, 800); // 10000 × 0.08
-      expect(l, greaterThan(r * 5)); // 方向感必须成立
+      expect(r, 800);
+      expect(l, greaterThan(r * 5));
     });
 
-    test('右声道推进去，左声道应该明显更小', () {
+    test('推右耳：左声道应该明显更小', () {
       final WavBuilder b = WavBuilder(24000);
       final Int16List pcm = Int16List(200);
       for (int i = 0; i < 200; i++) {
@@ -67,9 +65,9 @@ void main() {
       expect(parsed.duration.inMilliseconds, 4000);
     });
 
-    test('句子 + 4 秒停顿，总长要等于两者相加', () {
+    test('句子 + 4 秒停顿 = 两者相加', () {
       final WavBuilder b = WavBuilder(24000);
-      final Int16List pcm = Int16List(24000); // 1 秒
+      final Int16List pcm = Int16List(24000);
       for (int i = 0; i < pcm.length; i++) {
         pcm[i] = 3000;
       }
@@ -80,37 +78,30 @@ void main() {
       expect(parsed.duration.inMilliseconds, 5000);
     });
 
-    test('首尾淡入淡出：第一样本必须是 0，不能直接跳变', () {
+    test('首尾淡入淡出：第一样本必须是 0', () {
       final WavBuilder b = WavBuilder(24000);
-      final Int16List pcm = Int16List(2400); // 100ms
+      final Int16List pcm = Int16List(2400);
       for (int i = 0; i < pcm.length; i++) {
         pcm[i] = 20000;
       }
       b.addPcm(pcm, channels: 1, fadeMs: 10);
 
       final PcmData parsed = parseWav(b.build());
-      expect(parsed.samples[0], 0, reason: '第一帧必须从 0 开始，否则接缝会爆音');
+      expect(parsed.samples[0], 0, reason: '第一帧从 0 开始，否则接缝爆音');
       expect(parsed.samples[1], lessThan(20000));
     });
 
-    test('延迟：右轨延后 1ms，右轨开头应该是零', () {
+    test('延迟：右轨延后 1ms，开头应该是零', () {
       final WavBuilder b = WavBuilder(24000);
       final Int16List pcm = Int16List(2400);
       for (int i = 0; i < pcm.length; i++) {
         pcm[i] = 15000;
       }
-      b.addPcm(
-        pcm,
-        channels: 1,
-        delayRightMs: 1.0, // 24 帧
-        fadeMs: 0,
-      );
+      b.addPcm(pcm, channels: 1, delayRightMs: 1.0, fadeMs: 0);
 
       final PcmData parsed = parseWav(b.build());
-      // 第 0 帧：左已经有声，右还是 0
       expect(parsed.samples[0], 15000);
       expect(parsed.samples[1], 0);
-      // 第 30 帧：右边也起来了
       expect(parsed.samples[30 * 2 + 1], 15000);
     });
 
@@ -118,13 +109,23 @@ void main() {
       final WavBuilder b = WavBuilder(24000);
       b.addPcm(Int16List(0), channels: 1);
       b.addSilence(Duration.zero);
-      final PcmData parsed = parseWav(b.build());
-      expect(parsed.frames, 0);
+      expect(parseWav(b.build()).frames, 0);
+    });
+
+    test('双声道输入按帧数算，不翻倍', () {
+      // 模拟"TTS 输出双声道"这个坑：如果按单声道读，
+      // 帧数会翻倍，语速减半。
+      final WavBuilder b = WavBuilder(24000);
+      final Int16List stereo = Int16List(2000);
+      for (int i = 0; i < 2000; i++) {
+        stereo[i] = 8000;
+      }
+      b.addPcm(stereo, channels: 2, fadeMs: 0);
+      expect(parseWav(b.build()).frames, 1000);
     });
   });
 
   group('parseWav —— 兼容各种引擎输出', () {
-    /// 造一个指定参数的 WAV，模拟不同 TTS 引擎的输出。
     Uint8List makeWav({
       required int sampleRate,
       required int channels,
@@ -133,11 +134,11 @@ void main() {
     }) {
       final int bytesPerSample = bits ~/ 8;
       final int dataBytes = samples.length * bytesPerSample;
-      // 故意在 fmt 和 data 之间插一个 LIST 块，模拟真实文件。
+      // 故意在 fmt 和 data 之间插一个 LIST 块。
       // 如果实现里写死"数据从 44 字节开始"，这条测试就会失败。
       const int extraLen = 12;
       final Uint8List out = Uint8List(44 + extraLen + dataBytes);
-      final ByteData bd = ByteData.view(out.buffer);
+      final ByteData bd = ByteData.view(out.buffer, out.offsetInBytes);
       void tag(int o, String s) {
         for (int i = 0; i < s.length; i++) {
           out[o + i] = s.codeUnitAt(i);
@@ -180,7 +181,6 @@ void main() {
         samples: s,
       );
       final PcmData p = parseWav(w);
-
       expect(p.sampleRate, 22050);
       expect(p.channels, 1);
       expect(p.samples[0], 100);
@@ -202,47 +202,41 @@ void main() {
       expect(p.samples[1], 222);
     });
 
-    test('不是 WAV 要报错，而不是返回一堆噪音', () {
-      final Uint8List junk = Uint8List(100);
-      expect(() => parseWav(junk), throwsFormatException);
+    test('不是 WAV 要报错', () {
+      expect(() => parseWav(Uint8List(100)), throwsFormatException);
     });
 
-    test('只有 44 字节空头要报错', () {
+    test('0 帧的合法 WAV 不崩', () {
       final Uint8List w = makeWav(
         sampleRate: 24000,
         channels: 1,
         bits: 16,
         samples: Int16List(0),
       );
-      // 应该是合法的（0 帧）而不是崩
-      final PcmData p = parseWav(w);
-      expect(p.frames, 0);
+      expect(parseWav(w).frames, 0);
     });
   });
 
   group('resampleTo —— 采样率统一', () {
     test('22050 → 44100 帧数翻倍', () {
-      final Int16List in22050 = Int16List(22050); // 1 秒
-      final Int16List out = resampleTo(in22050, 1, 22050, 44100);
+      final Int16List out = resampleTo(Int16List(22050), 1, 22050, 44100);
       expect(out.length, 44100);
     });
 
-    test('44100 → 24000 时长不变（帧数按比例缩）', () {
-      final Int16List in44100 = Int16List(44100);
-      final Int16List out = resampleTo(in44100, 1, 44100, 24000);
+    test('44100 → 24000 时长不变', () {
+      final Int16List out = resampleTo(Int16List(44100), 1, 44100, 24000);
       expect((out.length - 24000).abs(), lessThanOrEqualTo(2));
     });
 
-    test('采样率相同就原样返回，不做无谓插值', () {
+    test('采样率相同就原样返回', () {
       final Int16List a = Int16List.fromList(<int>[1, 2, 3]);
       expect(identical(resampleTo(a, 1, 24000, 24000), a), isTrue);
     });
   });
 
-  group('trimSilence —— 裁掉句首空白', () {
-    test('前后静音被裁掉，中间的有声段保住', () {
+  group('trimSilence / normalizePeak', () {
+    test('前后静音被裁掉', () {
       final Int16List pcm = Int16List(1000);
-      // 中间 400~600 有声音
       for (int i = 400; i < 600; i++) {
         pcm[i] = 5000;
       }
@@ -251,15 +245,11 @@ void main() {
       expect(out[0], 5000);
     });
 
-    test('全静音返回空，调用方应跳过这句', () {
-      final Int16List pcm = Int16List(1000);
-      final Int16List out = trimSilence(pcm, 1, sampleRate: 24000);
-      expect(out.isEmpty, isTrue);
+    test('全静音返回空', () {
+      expect(trimSilence(Int16List(1000), 1, sampleRate: 24000).isEmpty, isTrue);
     });
-  });
 
-  group('normalizePeak —— 句间音量拉平', () {
-    test('小声的那句被提上来，和大句电平接近', () {
+    test('小声那句被提到和大句同级', () {
       final Int16List quiet = Int16List(100);
       for (int i = 0; i < 100; i++) {
         quiet[i] = 3000;
@@ -268,138 +258,299 @@ void main() {
       for (int i = 0; i < 100; i++) {
         loud[i] = 30000;
       }
-
       final Int16List nq = normalizePeak(quiet);
       final Int16List nl = normalizePeak(loud);
-
       expect(nq[50].abs(), greaterThan(20000));
-      expect(nl[50].abs(), greaterThan(20000));
-      // 归一化后两者峰值应该在同一量级
       expect((nq[50].abs() - nl[50].abs()).abs(), lessThan(3000));
     });
   });
 
-  group('buildScript —— 节奏稿子', () {
-    test('每侧 2 句：左 左 右 右 左 左', () {
-      final List<ScriptLine> lines = buildScript(
-        const ScriptConfig(
-          linesPerSide: 2,
-          totalDuration: Duration(seconds: 30),
-          reminderEveryN: 0,
-        ),
-      );
-
-      expect(lines[0].side, Side.left);
-      expect(lines[1].side, Side.left);
-      expect(lines[2].side, Side.right);
-      expect(lines[3].side, Side.right);
-      expect(lines[4].side, Side.left);
-      expect(lines[5].side, Side.left);
-
-      // 数字确实在递增
-      expect(lines[0].text, '一');
-      expect(lines[1].text, '二');
-      expect(lines[2].text, '三');
-    });
-
-    test('每侧 1 句：左 右 左 右（A 型）', () {
-      final List<ScriptLine> lines = buildScript(
-        const ScriptConfig(
-          linesPerSide: 1,
-          totalDuration: Duration(seconds: 20),
-          reminderEveryN: 0,
-        ),
-      );
-      expect(lines[0].side, Side.left);
-      expect(lines[1].side, Side.right);
-      expect(lines[2].side, Side.left);
-      expect(lines[3].side, Side.right);
-    });
-
-    test('每句后面的停顿就是设定的 4 秒', () {
-      final List<ScriptLine> lines = buildScript(
-        const ScriptConfig(
-          gap: Duration(seconds: 4),
-          totalDuration: Duration(seconds: 10),
-        ),
-      );
-      for (final ScriptLine l in lines) {
-        expect(l.gapAfter.inMicroseconds, 4000000);
-      }
-    });
-
-    test('数到 10 归零重来', () {
-      final List<ScriptLine> lines = buildScript(
-        const ScriptConfig(
-          linesPerSide: 2,
-          maxCount: 10,
-          totalDuration: Duration(minutes: 5),
-          reminderEveryN: 0,
-        ),
-      );
-      expect(lines[9].text, '十');
-      expect(lines[10].text, '一', reason: '数到 10 之后必须回到 1');
-    });
-
-    test('提醒句走双耳居中，且不破坏左右交替', () {
-      final List<ScriptLine> lines = buildScript(
-        const ScriptConfig(
-          linesPerSide: 2,
-          totalDuration: Duration(minutes: 2),
-          reminderEveryN: 6,
-          reminders: <String>['请不要走神'],
-        ),
-      );
-      final List<ScriptLine> reminders =
-          lines.where((ScriptLine l) => l.isReminder).toList();
-      expect(reminders.isNotEmpty, isTrue);
-      for (final ScriptLine r in reminders) {
-        expect(r.side, Side.center);
-        expect(r.text, '请不要走神');
-      }
-    });
-
-    test('生成总时长要接近设定值（误差不超过一句）', () {
-      const Duration target = Duration(minutes: 3);
-      final List<ScriptLine> lines = buildScript(
-        const ScriptConfig(
-          gap: Duration(seconds: 4),
-          totalDuration: target,
-          reminderEveryN: 0,
-        ),
-      );
-      // 按估计的每句 1.3 秒 + 4 秒 = 5.3 秒算
-      final Duration est = Duration(
-        milliseconds: lines.length * 5300,
-      );
-      expect(
-        (est.inSeconds - target.inSeconds).abs(),
-        lessThan(10),
-        reason: '生成句数应当刚好填满设定时长',
-      );
-    });
-
-    test('参数离谱也不爆内存', () {
-      final List<ScriptLine> lines = buildScript(
-        const ScriptConfig(
-          gap: Duration(seconds: 1),
-          totalDuration: Duration(hours: 5),
-        ),
-      );
-      expect(lines.length, lessThanOrEqualTo(4000));
-    });
-  });
-
-  group('chineseNumber', () {
-    test('1~20 读法正确', () {
+  group('chineseNumber —— 中文读法', () {
+    test('1~20 正确', () {
       expect(chineseNumber(1), '一');
       expect(chineseNumber(10), '十');
       expect(chineseNumber(11), '十一');
       expect(chineseNumber(20), '二十');
     });
 
-    test('超范围退回阿拉伯数字，不崩', () {
-      expect(chineseNumber(101), '101');
+    test('20~100 正确', () {
+      expect(chineseNumber(21), '二十一');
+      expect(chineseNumber(99), '九十九');
+      expect(chineseNumber(100), '一百');
+    });
+
+    test('超范围不崩', () {
+      expect(chineseNumber(1001), '1001');
+      expect(chineseNumber(-1), '-1');
+    });
+
+    test('1~100 全部是中文，没有阿拉伯数字', () {
+      for (int n = 1; n <= 100; n++) {
+        final String s = chineseNumber(n);
+        expect(s.isNotEmpty, isTrue, reason: '$n 是空串');
+        expect(RegExp(r'\d').hasMatch(s), isFalse, reason: '$n 读成了 $s');
+      }
+    });
+  });
+
+  group('ScriptBuilder.count —— 数数往返', () {
+    List<int> numbersOf(List<ScriptLine> lines) {
+      final List<int> out = <int>[];
+      for (final ScriptLine l in lines) {
+        if (l.isReminder) continue;
+        for (int n = 0; n <= 200; n++) {
+          if (chineseNumber(n) == l.text) {
+            out.add(n);
+            break;
+          }
+        }
+      }
+      return out;
+    }
+
+    test('从 1 开始，严格递增到上限', () {
+      final ScriptResult r = ScriptBuilder(seed: 1).count(CountConfig(
+        peak: 20,
+        minutes: 3,
+        reminderEvery: const NumOption.fixed(0),
+      ));
+      final List<int> nums = numbersOf(r.lines);
+      expect(nums.isNotEmpty, isTrue);
+      expect(nums.first, 1);
+      expect(nums.take(20).toList(), List<int>.generate(20, (int i) => i + 1));
+    });
+
+    test('到顶后倒回来，没有相邻重复', () {
+      final ScriptResult r = ScriptBuilder(seed: 2).count(CountConfig(
+        peak: 10,
+        minutes: 5,
+        reminderEvery: const NumOption.fixed(0),
+      ));
+      final List<int> nums = numbersOf(r.lines);
+      expect(nums.contains(10), isTrue);
+      for (int i = 0; i < nums.length - 1; i++) {
+        expect(nums[i], isNot(nums[i + 1]),
+            reason: '第 $i 和 ${i + 1} 个都是 ${nums[i]}，连着念了同一个数');
+      }
+      final int i10 = nums.indexOf(10);
+      expect(nums[i10 + 1], 9);
+    });
+
+    test('倒回 1 之后重新往上', () {
+      final ScriptResult r = ScriptBuilder(seed: 3).count(CountConfig(
+        peak: 10,
+        minutes: 5,
+        reminderEvery: const NumOption.fixed(0),
+      ));
+      final List<int> nums = numbersOf(r.lines);
+      int secondOne = -1;
+      int seen = 0;
+      for (int i = 0; i < nums.length; i++) {
+        if (nums[i] == 1) {
+          seen++;
+          if (seen == 2) {
+            secondOne = i;
+            break;
+          }
+        }
+      }
+      expect(secondOne, greaterThan(0), reason: '应该倒数回到 1');
+      expect(nums[secondOne + 1], 2, reason: '回到 1 之后要重新往上');
+    });
+
+    test('每句后面的停顿就是设定的秒数', () {
+      final ScriptResult r = ScriptBuilder(seed: 4).count(const CountConfig(
+        gap: NumOption.fixed(4),
+        minutes: 2,
+      ));
+      for (final ScriptLine l in r.lines) {
+        expect(l.gapAfter.inMicroseconds, 4000000);
+      }
+    });
+
+    test('随机停顿落在 3~6 秒', () {
+      final ScriptResult r = ScriptBuilder(seed: 5).count(const CountConfig(
+        gap: NumOption.random(),
+        minutes: 5,
+      ));
+      final Set<int> gaps = <int>{
+        for (final ScriptLine l in r.lines) l.gapAfter.inSeconds,
+      };
+      expect(gaps.every((int g) => g >= 3 && g <= 6), isTrue);
+    });
+
+    test('数到 100 时"一百"不会连着念两次', () {
+      final ScriptResult r = ScriptBuilder(seed: 6).count(CountConfig(
+        peak: 100,
+        minutes: 20,
+        reminderEvery: const NumOption.fixed(0),
+      ));
+      final List<int> nums = numbersOf(r.lines);
+      for (int i = 0; i < nums.length - 1; i++) {
+        expect(nums[i] == 100 && nums[i + 1] == 100, isFalse);
+      }
+    });
+  });
+
+  group('ScriptBuilder.body —— 身体感受', () {
+    test('固定四个：只有脚和手', () {
+      final ScriptResult r = ScriptBuilder(seed: 11).body(BodyConfig(
+        useFullList: false,
+        minutes: 3,
+        reminderEvery: const NumOption.fixed(0),
+      ));
+      final Set<String> texts = <String>{
+        for (final ScriptLine l in r.lines) l.text,
+      };
+      expect(texts, containsAll(<String>['左脚', '右脚', '左手', '右手']));
+      expect(texts.contains('左膝盖'), isFalse, reason: '固定模式不该出现膝盖');
+    });
+
+    test('完整七对：七种部位都出现', () {
+      final ScriptResult r = ScriptBuilder(seed: 12).body(BodyConfig(
+        useFullList: true,
+        minutes: 10,
+        reminderEvery: const NumOption.fixed(0),
+      ));
+      final Set<String> texts = <String>{
+        for (final ScriptLine l in r.lines) l.text,
+      };
+      for (final BodyPair p in bodyFull) {
+        expect(texts, contains(p.left), reason: '缺少 ${p.left}');
+        expect(texts, contains(p.right), reason: '缺少 ${p.right}');
+      }
+    });
+
+    test('左侧部位一律走左声道', () {
+      final ScriptResult r = ScriptBuilder(seed: 13).body(BodyConfig(
+        useFullList: true,
+        minutes: 10,
+        reminderEvery: const NumOption.fixed(0),
+      ));
+      for (final ScriptLine l in r.lines) {
+        if (l.isReminder) continue;
+        if (l.text.startsWith('左')) {
+          expect(l.side, Side.left, reason: '${l.text} 应该走左声道');
+        }
+        if (l.text.startsWith('右')) {
+          expect(l.side, Side.right, reason: '${l.text} 应该走右声道');
+        }
+      }
+    });
+
+    test('固定四个时左右严格交替', () {
+      final ScriptResult r = ScriptBuilder(seed: 14).body(BodyConfig(
+        useFullList: false,
+        minutes: 3,
+        reminderEvery: const NumOption.fixed(0),
+      ));
+      final List<Side> sides = <Side>[
+        for (final ScriptLine l in r.lines)
+          if (!l.isReminder) l.side,
+      ];
+      for (int i = 0; i < sides.length - 1; i++) {
+        expect(sides[i], isNot(sides[i + 1]), reason: '第 $i 句没有换边');
+      }
+    });
+  });
+
+  group('ScriptBuilder.randomNumbers —— 随机数字', () {
+    List<int> valuesOf(List<ScriptLine> lines) {
+      final List<int> out = <int>[];
+      for (final ScriptLine l in lines) {
+        if (l.isReminder) continue;
+        for (int n = 0; n <= 10; n++) {
+          if (chineseNumber(n) == l.text) {
+            out.add(n);
+            break;
+          }
+        }
+      }
+      return out;
+    }
+
+    test('值始终在 0~10', () {
+      final ScriptResult r = ScriptBuilder(seed: 21)
+          .randomNumbers(const RandomConfig(minutes: 10));
+      for (final int v in valuesOf(r.lines)) {
+        expect(v, inInclusiveRange(0, 10));
+      }
+    });
+
+    test('相邻不重复', () {
+      final ScriptResult r = ScriptBuilder(seed: 22)
+          .randomNumbers(const RandomConfig(minutes: 10));
+      final List<int> vals = valuesOf(r.lines);
+      for (int i = 0; i < vals.length - 1; i++) {
+        expect(vals[i], isNot(vals[i + 1]),
+            reason: '第 $i 和 ${i + 1} 个都是 ${vals[i]}');
+      }
+    });
+
+    test('大部分是小步变动（可猜）', () {
+      final ScriptResult r = ScriptBuilder(seed: 23).randomNumbers(
+        const RandomConfig(minutes: 20, stepMax: 3, jumpChance: 0.15),
+      );
+      final List<int> vals = valuesOf(r.lines);
+      int small = 0;
+      for (int i = 0; i < vals.length - 1; i++) {
+        final int d = (vals[i + 1] - vals[i]).abs();
+        if (d >= 1 && d <= 3) small++;
+      }
+      final double ratio = small / (vals.length - 1);
+      expect(ratio, greaterThan(0.7), reason: '小步比例 ${ratio * 100}%');
+    });
+
+    test('用到了很多不同的数', () {
+      final ScriptResult r = ScriptBuilder(seed: 24)
+          .randomNumbers(const RandomConfig(minutes: 20));
+      expect(valuesOf(r.lines).toSet().length, greaterThanOrEqualTo(8));
+    });
+  });
+
+  group('NumOption / 时长', () {
+    test('固定值不受随机影响', () {
+      const NumOption o = NumOption.fixed(4);
+      for (int i = 0; i < 20; i++) {
+        expect(o.resolve(Random(i), 1, 10), 4);
+      }
+    });
+
+    test('随机值落在区间内', () {
+      const NumOption o = NumOption.random();
+      for (int i = 0; i < 50; i++) {
+        final int v = o.resolve(Random(i), 3, 6);
+        expect(v, inInclusiveRange(3, 6));
+      }
+    });
+
+    test('isOff 只对固定 0 成立', () {
+      expect(const NumOption.fixed(0).isOff, isTrue);
+      expect(const NumOption.fixed(4).isOff, isFalse);
+      expect(const NumOption.random().isOff, isFalse);
+    });
+
+    test('1 分钟大约 12 句（停顿 4 秒）', () {
+      final ScriptResult r = ScriptBuilder(seed: 31).count(const CountConfig(
+        minutes: 1,
+        reminderEvery: NumOption.fixed(0),
+      ));
+      expect(r.lines.length, inInclusiveRange(8, 16),
+          reason: '实际 ${r.lines.length} 句');
+    });
+
+    test('时长越大句子越多', () {
+      final int one = ScriptBuilder(seed: 32)
+          .count(const CountConfig(
+              minutes: 1, reminderEvery: NumOption.fixed(0)))
+          .lines
+          .length;
+      final int five = ScriptBuilder(seed: 32)
+          .count(const CountConfig(
+              minutes: 5, reminderEvery: NumOption.fixed(0)))
+          .lines
+          .length;
+      expect(five, greaterThan(one * 3));
     });
   });
 }

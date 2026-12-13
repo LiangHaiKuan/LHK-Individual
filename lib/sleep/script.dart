@@ -1,15 +1,20 @@
-/// 节奏脚本：把「数几、往哪只耳朵、隔多久」变成一条可执行的时间轴。
+/// 节奏稿子：把「说什么、往哪只耳朵、隔多久」变成一条可执行的时间轴。
 ///
-/// 这是整个 App 的"稿子"。所有音频都必须从这份稿子生成 —— 换句话说：
-/// **改听感 = 改稿子，不是改播放器。**
+/// 所有音频都从这份稿子生成 —— **改听感 = 改稿子，不是改播放器。**
 ///
-/// 三个概念要分清
-/// --------------
-/// 1. 单位（unit）：这次数的是"一、二、三"还是"一只羊、两颗星星"。
-///    骨架永远是 1、2、3…，换的只是说法。这是"每天换口味"的入口。
-/// 2. 声道（side）：这句话推到左耳、右耳，还是两边一样（居中）。
-/// 3. 停顿（gap）：句号后面停几秒。这个是全局参数，默认 4 秒。
+/// 三个模块共用这一套结构：
+///
+/// ```
+///   CountScript    数数     1 → 100 → 倒回来 → 1，往复
+///   BodyScript     身体感受 左/右侧部位交替，左侧走左声道
+///   RandomScript   随机数字 0~10 伪随机可猜，留空档让你猜下一个
+/// ```
+///
+/// 它们的区别只在"每一句出什么字、放哪只耳朵"，其余（停顿、换边、提醒、
+/// 声道加工）完全一样。所以先定义统一的 [ScriptLine]，再各自产出。
 library;
+
+import 'dart:math';
 
 /// 一句话推到哪只耳朵。
 enum Side {
@@ -54,159 +59,489 @@ class ScriptLine {
   }
 }
 
-/// 生成脚本的参数。
-class ScriptConfig {
-  const ScriptConfig({
-    this.gap = const Duration(seconds: 4),
-    this.linesPerSide = 2,
-    this.startAt = 1,
-    this.maxCount = 10,
-    this.totalDuration = const Duration(minutes: 3),
-    this.reminderEveryN = 0,
+// ────────────────────────────────────────────────────────────
+// 固定 or 随机
+// ────────────────────────────────────────────────────────────
+
+/// 一个可配置的数字项：要么固定成某个值，要么每次随机。
+///
+/// 用户的原话是"每一个选项都需要加入一个随机"。
+/// 所以**每个**配置项都是这个类型，UI 上呈现为「一组固定值 + 最后一个随机」。
+class NumOption {
+  const NumOption.fixed(this.value) : isRandom = false;
+  const NumOption.random([this.value = 0])
+      : isRandom = true; // 随机模式下 value 不参与计算，只是给 UI 占位
+
+  /// 固定模式下是实际取值；随机模式下只是给 UI 显示用的占位。
+  final int value;
+
+  final bool isRandom;
+
+  /// 在这个区间里取值。随机模式用，固定模式直接返回 [value]。
+  int resolve(Random rnd, int min, int max) {
+    if (!isRandom) return value;
+    return min + rnd.nextInt(max - min + 1);
+  }
+
+  /// 是否等于"关"（0 表示不插提醒这类语义）。
+  bool get isOff => !isRandom && value == 0;
+
+  @override
+  String toString() => isRandom ? 'random' : '$value';
+}
+
+// ────────────────────────────────────────────────────────────
+// 三个模块的配置
+// ────────────────────────────────────────────────────────────
+
+/// 数数：1 → 上限 → 倒回来 → 1，往复。
+class CountConfig {
+  const CountConfig({
+    this.gap = const NumOption.fixed(4),
+    this.linesPerSide = const NumOption.fixed(2),
+    this.peak = 100,
+    this.minutes = 1,
+    this.reminderEvery = const NumOption.fixed(6),
     this.reminders = const <String>[],
-    this.useChineseNumerals = true,
   });
 
-  /// 每句后面的停顿。
-  final Duration gap;
+  /// 句后停顿（秒）。
+  final NumOption gap;
 
-  /// **同一个耳朵连报几句再换边**。
-  /// 2 = 左"一、二" → 右"三、四" → 左"五、六"（你原话的 B 型）
-  /// 1 = 左"一" → 右"二" → 左"三"（A 型）
-  final int linesPerSide;
+  /// 每侧连报几句。随机时 1~3 句。
+  final NumOption linesPerSide;
 
-  /// 从几开始数。
-  final int startAt;
+  /// 数到几开始往回数。
+  final int peak;
 
-  /// 数到几归零重来。失眠的人听"三千只羊"会出戏，所以默认 10 就归零。
-  final int maxCount;
+  /// 总时长（分钟）。
+  final int minutes;
 
-  /// 总时长，到了就结束。
-  final Duration totalDuration;
+  /// 每几句插一句提醒。0 = 不插。随机时 4~8 句。
+  final NumOption reminderEvery;
 
-  /// 每隔几个计数插一句提醒。0 = 不插。
-  final int reminderEveryN;
-
-  /// 提醒语池子（轮流取，不重复相邻）。
   final List<String> reminders;
-
-  /// 用中文数字（一二三）还是阿拉伯数字（123）。TTS 对两者读法一致，
-  /// 但中文数字在部分引擎上读得更自然。
-  final bool useChineseNumerals;
-
-  ScriptConfig copyWith({
-    Duration? gap,
-    int? linesPerSide,
-    int? startAt,
-    int? maxCount,
-    Duration? totalDuration,
-    int? reminderEveryN,
-    List<String>? reminders,
-    bool? useChineseNumerals,
-  }) {
-    return ScriptConfig(
-      gap: gap ?? this.gap,
-      linesPerSide: linesPerSide ?? this.linesPerSide,
-      startAt: startAt ?? this.startAt,
-      maxCount: maxCount ?? this.maxCount,
-      totalDuration: totalDuration ?? this.totalDuration,
-      reminderEveryN: reminderEveryN ?? this.reminderEveryN,
-      reminders: reminders ?? this.reminders,
-      useChineseNumerals: useChineseNumerals ?? this.useChineseNumerals,
-    );
-  }
 }
+
+/// 身体感受：左/右侧部位交替。左侧走左声道。
+class BodyConfig {
+  const BodyConfig({
+    this.gap = const NumOption.fixed(4),
+    this.linesPerSide = const NumOption.fixed(1),
+    this.minutes = 1,
+    this.useFullList = false,
+    this.reminderEvery = const NumOption.fixed(6),
+    this.reminders = const <String>[],
+  });
+
+  final NumOption gap;
+  final NumOption linesPerSide;
+  final int minutes;
+
+  /// false = 只循环"左脚右脚左手右手"（用户说的"固定四个"）
+  /// true  = 走完整七对：脚、膝盖、屁股、腰、肺、手、胳膊肘
+  final bool useFullList;
+
+  final NumOption reminderEvery;
+  final List<String> reminders;
+}
+
+/// 随机数字：0~10 伪随机可猜。
+class RandomConfig {
+  const RandomConfig({
+    this.gap = const NumOption.fixed(4),
+    this.linesPerSide = const NumOption.fixed(1),
+    this.minutes = 1,
+    this.stepMax = 3,
+    this.jumpChance = 0.15,
+    this.reminderEvery = const NumOption.fixed(6),
+    this.reminders = const <String>[],
+  });
+
+  final NumOption gap;
+  final NumOption linesPerSide;
+  final int minutes;
+
+  /// 每次最多变动多少（±1 ~ ±stepMax）。
+  final int stepMax;
+
+  /// 偶尔"跳一下"的概率。让规律不至于被完全摸透。
+  final double jumpChance;
+
+  final NumOption reminderEvery;
+  final List<String> reminders;
+}
+
+// ────────────────────────────────────────────────────────────
+// 中文数字
+// ────────────────────────────────────────────────────────────
 
 const List<String> _cnDigits = <String>[
   '零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十',
 ];
 
-/// 整数转中文读法（1~99，覆盖了实际需要的范围）。
+/// 整数转中文读法（0~999）。
 ///
-/// 超过 99 的情况在助眠场景里不会出现（数到 10 就归零了），
-/// 但为了不崩，超范围时退回阿拉伯数字。
+/// 数数要数到 100 再倒回来，所以至少得支持到 100。
+/// 超过 999 的概率为零（上限就是 100），但为了不崩还是兜一下。
 String chineseNumber(int n) {
-  if (n < 0 || n > 99) return '$n';
-  if (n <= 10) return _cnDigits[n];
+  if (n < 0 || n > 999) return '$n';
+  if (n < 11) return _cnDigits[n];
   if (n < 20) return '十${_cnDigits[n - 10]}';
-  final int tens = n ~/ 10;
-  final int ones = n % 10;
-  return ones == 0 ? '${_cnDigits[tens]}十' : '${_cnDigits[tens]}十${_cnDigits[ones]}';
+  if (n < 100) {
+    final int tens = n ~/ 10;
+    final int ones = n % 10;
+    return ones == 0
+        ? '${_cnDigits[tens]}十'
+        : '${_cnDigits[tens]}十${_cnDigits[ones]}';
+  }
+  final int hundreds = n ~/ 100;
+  final int rest = n % 100;
+  if (rest == 0) return '${_cnDigits[hundreds]}百';
+  if (rest < 10) return '${_cnDigits[hundreds]}百零${_cnDigits[rest]}';
+  return '${_cnDigits[hundreds]}百${chineseNumber(rest)}';
 }
 
-/// 生成节奏脚本。
-///
-/// 逻辑很直白：一边加句子一边累加时长，直到超过 [totalDuration] 就停。
-/// 因为每次循环都会真实累加 `句子时长 + 停顿`，所以生成的脚本一放到底，
-/// 时长正好等于设定值（误差在一句以内）。
-List<ScriptLine> buildScript(ScriptConfig cfg) {
-  final List<ScriptLine> out = <ScriptLine>[];
-  if (cfg.gap.inMilliseconds < 0) return out;
+// ────────────────────────────────────────────────────────────
+// 身体部位表
+// ────────────────────────────────────────────────────────────
 
-  // 估算一句的时长：这个值只影响"生成多少句"，不影响实际播放
-  // （播放器以真实音频长度为准，静音段是精确按 cfg.gap 生成的）。
-  // 中文 TTS 正常语速约 4~5 字/秒，这里按每句 1.3 秒估。
-  const Duration estPerLine = Duration(milliseconds: 1300);
+/// 一对部位：左侧名字 + 右侧名字。
+class BodyPair {
+  const BodyPair(this.left, this.right);
+  final String left;
+  final String right;
+}
 
-  final int lineTotalMs = estPerLine.inMilliseconds + cfg.gap.inMilliseconds;
-  final int wantLines =
-      (cfg.totalDuration.inMilliseconds / lineTotalMs).ceil();
+/// 用户说的"固定四个"：脚 + 手。
+const List<BodyPair> bodySimple = <BodyPair>[
+  BodyPair('左脚', '右脚'),
+  BodyPair('左手', '右手'),
+];
 
-  int count = cfg.startAt;
-  int sideRun = 0; // 当前这只耳朵已经报了几句
-  int lineIndex = 0; // 已经生成了几句（用来判断什么时候插提醒）
-  int reminderIdx = 0;
-  Side currentSide = Side.left;
+/// 完整七对。用户原话顺序：脚、膝盖、屁股、腰、肺、手、胳膊肘。
+const List<BodyPair> bodyFull = <BodyPair>[
+  BodyPair('左脚', '右脚'),
+  BodyPair('左膝盖', '右膝盖'),
+  BodyPair('左屁股', '右屁股'),
+  BodyPair('左腰', '右腰'),
+  BodyPair('左肺', '右肺'),
+  BodyPair('左手', '右手'),
+  BodyPair('左胳膊肘', '右胳膊肘'),
+];
 
-  // 防御：万一参数给得离谱（gap=0、时长超长），别把内存撑爆
-  final int hardLimit = wantLines.clamp(0, 4000);
+// ────────────────────────────────────────────────────────────
+// 生成结果
+// ────────────────────────────────────────────────────────────
 
-  while (out.length < hardLimit) {
-    // ── 1. 判断这一句该不该插提醒 ──
-    final bool needReminder = cfg.reminderEveryN > 0 &&
-        cfg.reminders.isNotEmpty &&
-        lineIndex > 0 &&
-        lineIndex % cfg.reminderEveryN == 0;
+/// 生成结果：稿子 + 实际用到的随机参数（方便回看这一版到底随机成了什么）。
+class ScriptResult {
+  const ScriptResult({required this.lines, required this.params});
 
-    if (needReminder) {
+  final List<ScriptLine> lines;
+
+  /// 例如 {'停顿': '4 秒', '每侧句数': '随机 1~3'}，纯给人看的。
+  final Map<String, String> params;
+}
+
+/// 一句大约多长（秒）。只用于估算"生成多少句"，不影响实际播放。
+/// 播放器以真实音频长度为准，静音段是精确按配置生成的。
+const double _estSecPerLine = 1.3;
+
+// ────────────────────────────────────────────────────────────
+// 生成器
+// ────────────────────────────────────────────────────────────
+
+class ScriptBuilder {
+  ScriptBuilder({int? seed}) : _rnd = seed == null ? Random() : Random(seed);
+
+  final Random _rnd;
+
+  /// 一句占用的估计时长（毫秒），包含停顿。
+  int _lineCostMs(int gapSec) => ((_estSecPerLine + gapSec) * 1000).round();
+
+  // ── 数数 ──
+
+  /// 1 → [peak] → 倒回来 → 1，往复。
+  ///
+  /// 为什么这么绕：用户是重度失眠，需要**一点点脑力运算**才能把注意力
+  /// 从胡思乱想里拉回来。正数到 100 太顺、不用脑子；到顶倒回来，
+  /// 大脑要开始做减法，那点运算量正好够"占住"，又不至于让人紧张。
+  ScriptResult count(CountConfig cfg) {
+    final int gapSec = cfg.gap.resolve(_rnd, 3, 6);
+    final int peak = cfg.peak.clamp(10, 999);
+    final int minutes = cfg.minutes.clamp(1, 170);
+    final int totalMs = minutes * 60 * 1000;
+    final int remindEvery =
+        cfg.reminderEvery.isOff ? 0 : cfg.reminderEvery.resolve(_rnd, 4, 8);
+    final int lineCost = _lineCostMs(gapSec);
+
+    final List<ScriptLine> out = <ScriptLine>[];
+    final Duration gap = Duration(seconds: gapSec);
+
+    int current = 1; // 当前数到几
+    int direction = 1; // +1 往上数，-1 往下数
+    int sideRun = 0;
+    int linesPerSideNow = cfg.linesPerSide.resolve(_rnd, 1, 3);
+    Side side = Side.left;
+    int lineIndex = 0;
+    int reminderIdx = 0;
+    int accumulated = 0;
+
+    while (accumulated < totalMs) {
+      // ── 插提醒 ──
+      if (remindEvery > 0 &&
+          cfg.reminders.isNotEmpty &&
+          lineIndex > 0 &&
+          lineIndex % remindEvery == 0) {
+        out.add(ScriptLine(
+          text: cfg.reminders[reminderIdx % cfg.reminders.length],
+          side: Side.center,
+          gapAfter: gap,
+          isReminder: true,
+        ));
+        reminderIdx++;
+        lineIndex++;
+        accumulated += lineCost;
+        if (accumulated >= totalMs) break;
+      }
+
+      // ── 换边 ──
+      if (sideRun >= linesPerSideNow) {
+        sideRun = 0;
+        side = side == Side.left ? Side.right : Side.left;
+        // 换边时重新掷一次"每侧几句"，让节奏忽快忽慢
+        linesPerSideNow = cfg.linesPerSide.resolve(_rnd, 1, 3);
+      }
+
+      // ── 出一句 ──
       out.add(ScriptLine(
-        text: cfg.reminders[reminderIdx % cfg.reminders.length],
-        side: Side.center, // 提醒语走双耳，不制造方向感
-        gapAfter: cfg.gap,
-        isReminder: true,
+        text: chineseNumber(current),
+        side: side,
+        gapAfter: gap,
       ));
-      reminderIdx++;
+      sideRun++;
       lineIndex++;
-      if (out.length >= hardLimit) break;
+      accumulated += lineCost;
+
+      // ── 前进 / 到顶折返 ──
+      //
+      // 注意这里的写法：到顶之后**不能让 current 停在 peak**，
+      // 否则下一轮又会输出一次 peak，听起来就是"一百、一百"，
+      // 像卡住了。正确做法是直接跳到 peak-1，让折返不重复。
+      current += direction;
+      if (current > peak) {
+        direction = -1;
+        current = peak - 1; // 一百念过了，下一句直接九十九
+      } else if (current < 1) {
+        direction = 1;
+        current = 2; // 一念过了，下一句直接二
+      }
     }
 
-    // ── 2. 换边 ──
-    if (sideRun >= cfg.linesPerSide) {
-      sideRun = 0;
-      currentSide =
-          currentSide == Side.left ? Side.right : Side.left;
-    }
-
-    // ── 3. 出一句数字 ──
-    final String text =
-        cfg.useChineseNumerals ? chineseNumber(count) : '$count';
-    out.add(ScriptLine(
-      text: text,
-      side: currentSide,
-      gapAfter: cfg.gap,
-    ));
-    sideRun++;
-    lineIndex++;
-
-    // ── 4. 计数前进，到顶归零 ──
-    count++;
-    if (count > cfg.maxCount) count = cfg.startAt;
+    return ScriptResult(
+      lines: out,
+      params: <String, String>{
+        '停顿': '$gapSec 秒',
+        '每侧句数':
+            cfg.linesPerSide.isRandom ? '随机 1~3' : '$linesPerSideNow 句',
+        '上限': '$peak（到顶折返）',
+        '时长': '$minutes 分钟',
+        '提醒': remindEvery == 0 ? '关' : '每 $remindEvery 句',
+      },
+    );
   }
 
-  return out;
+  // ── 身体感受 ──
+
+  ScriptResult body(BodyConfig cfg) {
+    final int gapSec = cfg.gap.resolve(_rnd, 3, 6);
+    final int minutes = cfg.minutes.clamp(1, 170);
+    final int totalMs = minutes * 60 * 1000;
+    final int remindEvery =
+        cfg.reminderEvery.isOff ? 0 : cfg.reminderEvery.resolve(_rnd, 4, 8);
+    final int lineCost = _lineCostMs(gapSec);
+
+    // 用户说的"固定四个"= 脚 + 手；"其他"= 完整七对
+    final List<BodyPair> pairs = cfg.useFullList ? bodyFull : bodySimple;
+
+    final List<ScriptLine> out = <ScriptLine>[];
+    final Duration gap = Duration(seconds: gapSec);
+
+    int pairIdx = 0;
+    int sideRun = 0;
+    int linesPerSideNow = cfg.linesPerSide.resolve(_rnd, 1, 2);
+    Side side = Side.left;
+    int lineIndex = 0;
+    int reminderIdx = 0;
+    int accumulated = 0;
+
+    while (accumulated < totalMs) {
+      if (remindEvery > 0 &&
+          cfg.reminders.isNotEmpty &&
+          lineIndex > 0 &&
+          lineIndex % remindEvery == 0) {
+        out.add(ScriptLine(
+          text: cfg.reminders[reminderIdx % cfg.reminders.length],
+          side: Side.center,
+          gapAfter: gap,
+          isReminder: true,
+        ));
+        reminderIdx++;
+        lineIndex++;
+        accumulated += lineCost;
+        if (accumulated >= totalMs) break;
+      }
+
+      if (sideRun >= linesPerSideNow) {
+        sideRun = 0;
+        side = side == Side.left ? Side.right : Side.left;
+        linesPerSideNow = cfg.linesPerSide.resolve(_rnd, 1, 2);
+      }
+
+      // 左侧部位配左声道，右侧部位配右声道 —— 这是身体感受模块的核心
+      final BodyPair pair = pairs[pairIdx % pairs.length];
+      final bool isLeft = side == Side.left;
+      out.add(ScriptLine(
+        text: isLeft ? pair.left : pair.right,
+        side: side,
+        gapAfter: gap,
+      ));
+
+      sideRun++;
+      lineIndex++;
+      accumulated += lineCost;
+
+      // 一左一右成对走完，才轮到下一个部位
+      if (side == Side.right) {
+        pairIdx++;
+      }
+    }
+
+    return ScriptResult(
+      lines: out,
+      params: <String, String>{
+        '停顿': '$gapSec 秒',
+        '每侧句数':
+            cfg.linesPerSide.isRandom ? '随机 1~2' : '$linesPerSideNow 句',
+        '部位': cfg.useFullList ? '完整 7 对' : '固定 4 个（脚/手）',
+        '时长': '$minutes 分钟',
+        '提醒': remindEvery == 0 ? '关' : '每 $remindEvery 句',
+      },
+    );
+  }
+
+  // ── 随机数字 ──
+
+  /// 0~10 伪随机，但**可以猜**。
+  ///
+  /// 纯随机会让人放弃猜（"反正瞎猜"），脑力就占不住了。
+  /// 所以这里的规则是：
+  ///   大部分时候，下一个数 = 当前数 ± (1~stepMax)
+  ///   少部分时候（jumpChance），直接跳到任意数
+  ///
+  /// 这样听的人能摸到大致的走向（"它在往上走"），但算不准具体是几，
+  /// 正好需要动一下脑子。用户的原话就是"我就去猜你可能下一个数说什么"。
+  ScriptResult randomNumbers(RandomConfig cfg) {
+    final int gapSec = cfg.gap.resolve(_rnd, 3, 6);
+    final int minutes = cfg.minutes.clamp(1, 170);
+    final int totalMs = minutes * 60 * 1000;
+    final int remindEvery =
+        cfg.reminderEvery.isOff ? 0 : cfg.reminderEvery.resolve(_rnd, 4, 8);
+    final int lineCost = _lineCostMs(gapSec);
+
+    final List<ScriptLine> out = <ScriptLine>[];
+    final Duration gap = Duration(seconds: gapSec);
+
+    int current = _rnd.nextInt(11); // 0~10
+    int sideRun = 0;
+    int linesPerSideNow = cfg.linesPerSide.resolve(_rnd, 1, 2);
+    Side side = Side.left;
+    int lineIndex = 0;
+    int reminderIdx = 0;
+    int accumulated = 0;
+
+    while (accumulated < totalMs) {
+      if (remindEvery > 0 &&
+          cfg.reminders.isNotEmpty &&
+          lineIndex > 0 &&
+          lineIndex % remindEvery == 0) {
+        out.add(ScriptLine(
+          text: cfg.reminders[reminderIdx % cfg.reminders.length],
+          side: Side.center,
+          gapAfter: gap,
+          isReminder: true,
+        ));
+        reminderIdx++;
+        lineIndex++;
+        accumulated += lineCost;
+        if (accumulated >= totalMs) break;
+      }
+
+      if (sideRun >= linesPerSideNow) {
+        sideRun = 0;
+        side = side == Side.left ? Side.right : Side.left;
+        linesPerSideNow = cfg.linesPerSide.resolve(_rnd, 1, 2);
+      }
+
+      out.add(ScriptLine(
+        text: chineseNumber(current),
+        side: side,
+        gapAfter: gap,
+      ));
+      sideRun++;
+      lineIndex++;
+      accumulated += lineCost;
+
+      current = _nextRandomValue(current, cfg.stepMax, cfg.jumpChance);
+    }
+
+    return ScriptResult(
+      lines: out,
+      params: <String, String>{
+        '停顿': '$gapSec 秒',
+        '每侧句数':
+            cfg.linesPerSide.isRandom ? '随机 1~2' : '$linesPerSideNow 句',
+        '步长': '±1~${cfg.stepMax}',
+        '跳变概率': '${(cfg.jumpChance * 100).round()}%',
+        '时长': '$minutes 分钟',
+        '提醒': remindEvery == 0 ? '关' : '每 $remindEvery 句',
+      },
+    );
+  }
+
+  /// 算出下一个数。大部分时候小步走，偶尔跳。
+  ///
+  /// 有一条硬规则：**永远不等于当前值**。
+  /// 连着念两个一样的数（"五、五"）听着像卡带，而且会让"猜下一个"
+  /// 这个游戏直接失效。所以最后统一兜一道：撞了就换。
+  int _nextRandomValue(int current, int stepMax, double jumpChance) {
+    int v;
+    if (_rnd.nextDouble() < jumpChance) {
+      // 跳一下：直接在 0~10 里取
+      v = _rnd.nextInt(11);
+    } else {
+      // 小步走：+1~stepMax 或 -1~stepMax，出界就反弹
+      final int step = 1 + _rnd.nextInt(stepMax);
+      final bool up = _rnd.nextBool();
+      v = up ? current + step : current - step;
+      // 出界反弹（0~10）
+      if (v > 10) v = 10 - (v - 10);
+      if (v < 0) v = -v;
+      v = v.clamp(0, 10);
+    }
+
+    // 兜底：不允许和上一个数相同。
+    // 反弹后恰好落回原值（比如 9 +1 出界反弹回 9）就在这里被推开。
+    if (v == current) {
+      v = current < 5 ? current + 1 : current - 1;
+      v = v.clamp(0, 10);
+    }
+    return v;
+  }
 }
 
-/// 一条脚本里各类句子的数量，用于 UI 显示和自检。
+/// 一条稿子里的分类统计，用于 UI 显示和自检。
 class ScriptStats {
   const ScriptStats({
     required this.total,
