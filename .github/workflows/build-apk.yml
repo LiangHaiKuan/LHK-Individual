@@ -278,24 +278,7 @@ jobs:
       - name: 给最新包起个带构建号的名字
         if: ${{ github.event_name == 'push' }}
         id: apkname
-        run: |
-          # 用 Python 拼名字，避免 shell 里中文变量出问题
-          python3 - <<'PY' > /tmp/apkname.txt
-          import os
-          name = os.environ.get('APP_NAME') or 'app'
-          ver = os.environ.get('APP_VERSION') or '0.0.0'
-          run = os.environ.get('GITHUB_RUN_NUMBER') or '0'
-          # 文件名里不要空格，其他原样保留（中文没问题）
-          safe = name.replace(' ', '')
-          print('%s-%s-b%s.apk' % (safe, ver, run))
-          PY
-          FNAME=$(cat /tmp/apkname.txt)
-          SRC="$GITHUB_WORKSPACE/build/app/outputs/flutter-apk/app-release.apk"
-          DST="$GITHUB_WORKSPACE/build/app/outputs/flutter-apk/$FNAME"
-          cp "$SRC" "$DST"
-          echo "path=$DST" >> "$GITHUB_OUTPUT"
-          echo "name=$FNAME" >> "$GITHUB_OUTPUT"
-          ls -lh "$DST"
+        run: python3 .github/scripts/name_artifact.py
 
       - name: 更新「最新版」下载页
         if: ${{ github.event_name == 'push' }}
