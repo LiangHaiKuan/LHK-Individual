@@ -235,18 +235,35 @@ jobs:
           retention-days: 90
 
       # ────────────────────────────────────────────────
-      # 顺手更新「最新版」下载页（GitHub Release）
+      # 更新「最新版」下载页（GitHub Release）
       #
       # 为什么加这一步：Artifacts 要登录才能下、还会过期。
       # 挂到一个固定 tag（latest）的 Release 上，手机上收藏一个链接
       # 就能随时点开下载，完全不用碰电脑。
       #
-      # 注意 prerelease 必须 false：标成 prerelease 的 release 不会出现在
-      # Releases 默认列表里，手机上打开 /releases 会看到"没有任何 release"，
-      # 而且 make_latest 对 prerelease 无效。这个坑踩过。
+      # 三个踩过的坑，都在这段里解决了：
+      #
+      # 1) prerelease 必须 false。标成 prerelease 的 release 不会出现在
+      #    Releases 默认列表，手机上打开 /releases 看到"没有任何 release"。
+      #
+      # 2) 附件**不能**用固定文件名反复覆盖。GitHub 的资源 API 不是原子
+      #    替换，overwrite_files: true 经常"报成功但文件没换"，表现为
+      #    Release 上一直挂着旧包。所以文件名带构建号，永远是新附件。
+      #    旧的用 clean_release_assets.py 删，只留最近 3 个。
+      #
+      # 3) 别抢 "Latest" 标记 —— 那个留给正式版（release.yml）。
       #
       # 只在 push 到 main 时做（手动跑 universal 时不覆盖 latest）。
       # ────────────────────────────────────────────────
+      - name: 给最新包起个带构建号的名字
+        if: ${{ github.event_name == 'push' }}
+        id: apkname
+        run: |
+          OUT="build/app/outputs/flutter-apk/${APP_NAME}-${APP_VERSION}-b${{ github.run_number }}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+          echo "文件名: $(basename "$OUT")  ($(du -h "$OUT" | cut -f1))"
+
       - name: 更新「最新版」下载页
         if: ${{ github.event_name == 'push' }}
         uses: softprops/action-gh-release@v3
@@ -256,7 +273,7 @@ jobs:
           body: |
             ## ${{ env.APP_NAME }} — 最新构建 #${{ github.run_number }}
 
-            **手机直接点下面的 apk 就能下载安装，不用登录、不用开电脑。**
+            **点下面的 apk 就能下载安装，不用登录、不用开电脑。**
 
             | 项 | 值 |
             |---|---|
@@ -265,17 +282,22 @@ jobs:
             | 架构 | arm64-v8a（新手机） |
             | 包名 | ${{ env.APP_ORG }}.${{ env.APP_PKG }} |
 
-            这个页面每次 push 到 main 都会自动覆盖，永远是最新的一版。
-            要翻历史版本看右边 Releases 列表。
+            这个页面每次 push 到 main 都会更新，永远是最新的一版。
+            只保留最近 3 个包，旧的自动清掉。
 
             > 如果装的时候提示「签名不一致」，先卸载旧版再装一次，
             > 之后就不会再出现（前提是配好了固定签名证书）。
-          files: build/app/outputs/flutter-apk/app-release.apk
+          files: ${{ steps.apkname.outputs.path }}
           draft: false
           prerelease: false
-          # 不抢 GitHub 的 "Latest" 标记 —— 那个留给正式版（release.yml）。
-          # 这里只是"随手能下到最新构建"，用固定 tag latest 就够。
           make_latest: false
-          # 每次覆盖同一个附件，避免堆积几十个 apk
-          overwrite_files: true
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
+
+      - name: 清掉旧附件（只留最近 3 个）
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 .github/scripts/clean_release_assets.py \
+            --repo "${{ github.repository }}" \
+            --tag latest --keep 3

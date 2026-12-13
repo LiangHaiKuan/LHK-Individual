@@ -29,11 +29,14 @@ build/keys/
 Thumbs.db
 
 # 电脑端日志接收器的落盘目录（本地生成，不入库）
-# latest.log / latest.meta.json 每次跑「看日志.bat」都会重写，别提交
+# latest.log / latest.meta.json 每次跑「看日志.py」都会重写，别提交
 tools/logs/
 tools/日志/
 __pycache__/
 *.pyc
+
+# 本地备份目录（旧的 bat 版本，只在本地留档，不入库）
+tools/备份/
 
 # ── 本地专用文档：含仓库密钥/流程，绝不入库 ──
 # 文件名以「禁止同步-」开头的一律排除；这条规则本身也是防线，别删
