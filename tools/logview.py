@@ -389,7 +389,7 @@ def print_help(out_dir: str) -> None:
     print(dim(box))
     print()
     print(" " + cyan("① 手机和电脑连同一个 WiFi"))
-    print("    " + dim("手机打开「调试基座」，日志才会往外发"))
+    print("    " + dim("手机打开本 App，日志才会往外发"))
     print()
     print(" " + cyan("② 这个窗口会自动找手机，找到就开始滚日志"))
     print("    " + dim("找不到会提示；也可以 --ip 手机IP 直接连"))
@@ -745,7 +745,7 @@ def scan(prefix: str, ports: list[int], timeout: float = 0.5) -> list[tuple[str,
 def list_logs(folder: str) -> None:
     files = sorted(glob.glob(os.path.join(folder, "*.log")))
     if not files:
-        say(f"{folder} 里还没有日志。先双击「tools\\看日志.bat」收一份。")
+        say(f"{folder} 里还没有日志。先运行「tools\\看日志.py」收一份。")
         return
     say(bold(f"日志目录：{folder}"))
     for path in files:
