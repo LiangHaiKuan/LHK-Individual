@@ -70,19 +70,29 @@ class SleepPlayer extends ChangeNotifier {
   // 中途改变了音量，就重新再算一遍。"
   //
   // 实现思路（比"每秒乘个系数"简单可靠得多）：
-  //   · 记下"起始音量 startVolume"和"起始时间 startAt"
-  //   · 任意时刻的音量 = startVolume × 线性插值(1 → 0.3)
-  //   · 中途用户改音量 → 把当前音量当作新的 startVolume，时间重新计时
+  //   · 记下"起始音量 volumeBase"和"起始时间 fadeStart"
+  //   · 任意时刻的音量 = volumeBase × 线性插值(1.0 → 0.7)
+  //   · 中途用户改音量 → 把当前音量当作新的 volumeBase，时间重新计时
   //
-  // 这样是**线性**下降而不是指数下降，最后正好落在 30%，
+  // 这样是**线性**下降而不是指数下降，最后正好降了 30%，
   // 不会出现"降了半天还有一大半"或者"突然没声"。
   double _volumeBase = 1.0; // 渐变起点音量（1.0 = 系统当前音量满打）
   DateTime? _fadeStart;
   Duration? _fadeTotal;
   Timer? _fadeTimer;
 
-  /// 渐变结束时的目标比例（相对起始音量）。0.3 = 降到 30%。
-  static const double fadeTargetRatio = 0.3;
+  /// 这一轮总共下降多少（相对起始音量）。
+  ///
+  /// 0.3 = **下降 30%**，也就是最后剩 70%。
+  /// 起始 50% → 结束 35%；起始 80% → 结束 56%。
+  ///
+  /// ⚠️ 注意这里容易理解错，我第一版就搞错了：
+  ///    写成 0.3 当"降到原来的 30%"（50% → 15%）是**错的**。
+  ///    用户说的"下降 30%"是**减少 30%**，剩 70%。
+  static const double fadeDropRatio = 0.3;
+
+  /// 结束时剩下起始音量的多少（= 1 - 下降比例 = 0.7）。
+  static double get fadeEndRatio => 1.0 - fadeDropRatio;
 
   /// 当前应用内音量（0~1，相对系统音量）。
   double _volume = 1.0;
@@ -419,13 +429,14 @@ class SleepPlayer extends ChangeNotifier {
       }
     });
     notifyListeners();
-    L.i('PLAYER', '定时 ${d.inMinutes} 分钟后停止，音量渐降到 '
-        '${(fadeTargetRatio * 100).round()}%');
+    L.i('PLAYER',
+        '定时 ${d.inMinutes} 分钟后停止，音量在这段时间里下降 '
+        '${(fadeDropRatio * 100).round()}%（剩 ${(fadeEndRatio * 100).round()}%）');
   }
 
   // ── 音量渐变 ──
 
-  /// 开始一段淡出。从当前音量降到 30%。
+  /// 开始一段淡出。从当前音量下降 30%（剩 70%）。
   void _startFade(Duration total) {
     _volumeBase = _volume <= 0.01 ? 1.0 : _volume;
     _fadeStart = DateTime.now();
@@ -435,7 +446,7 @@ class SleepPlayer extends ChangeNotifier {
   /// 每次 tick 重算音量。
   ///
   /// 用**绝对时间**算而不是"每次减一点"：
-  /// 系统卡顿或定时器延迟时，累减会越算越偏（最后降不到 30%）。
+  /// 系统卡顿或定时器延迟时，累减会越算越偏（最后降不到目标）。
   /// 用 `已过时间 / 总时长` 直接插值，任何时候都精确。
   void _tickFade() {
     final DateTime? start = _fadeStart;
@@ -448,8 +459,11 @@ class SleepPlayer extends ChangeNotifier {
         total.inMilliseconds;
     final double t = p.clamp(0.0, 1.0);
 
-    // 线性插值：1.0 → 0.3
-    final double ratio = 1.0 - (1.0 - fadeTargetRatio) * t;
+    // 线性插值：1.0 → 0.7（降 30%，剩 70%）
+    //
+    // ratio 是"相对起始音量的剩余比例"，从 1.0 线性走到 0.7。
+    // 起始 50% 时：开始 50% → 结束 35%。
+    final double ratio = 1.0 - fadeDropRatio * t;
     _applyVolume(_volumeBase * ratio);
   }
 
@@ -482,6 +496,12 @@ class SleepPlayer extends ChangeNotifier {
   /// 当前音量是起始音量的百分之几（给界面显示）。
   double get volumeRatioOfBase =>
       _volumeBase <= 0.01 ? 1.0 : (_volume / _volumeBase).clamp(0.0, 1.0);
+
+  /// 这一轮渐变最终会降到多少（绝对音量 0~1）。
+  ///
+  /// 界面用它显示 "50→35%"，让用户提前知道终点在哪。
+  /// 起始 50% 时返回 0.35（降 30%，剩 70%）。
+  double get volumeEndTarget => _volumeBase * fadeEndRatio;
 
   Future<void> _expireSleepTimer() async {
     L.i('PLAYER', '定时到，停止播放');

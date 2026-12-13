@@ -164,11 +164,15 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
         ),
         SizedBox(
-          width: 46,
+          width: 74,
           child: Text(
-            // 有定时在跑时，顺势提示"最终会降到多少"，
-            // 免得用户以为"怎么越来越小声，是不是坏了"
-            hasTimer ? '$shownPct%↓' : '$shownPct%',
+            // 有定时在跑时，直接显示"现在 → 最终会降到多少"。
+            //
+            // 只标个 ↓ 说得不清楚，用户会以为"是不是一直在掉"。
+            // 写成 "50→35%" 一眼就知道：现在是 50，会降到 35，降幅 30%。
+            hasTimer
+                ? '$shownPct→${(_p.volumeEndTarget * 100).round()}%'
+                : '$shownPct%',
             textAlign: TextAlign.right,
             style: const TextStyle(
               color: SleepTheme.textDim,
