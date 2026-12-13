@@ -1,0 +1,315 @@
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+
+import '../debug/log_bus.dart';
+import 'script.dart';
+import 'tts_synth.dart';
+import 'wav_builder.dart';
+
+/// 生成一条完整音频的流程。
+///
+/// 这就是你提的路线，落到代码上分四步：
+///
+/// ```
+///   稿子（ScriptLine 列表）
+///      ↓ ① 逐句 TTS 合成 → 拿到 PCM
+///      ↓ ② 裁静音、归一化、统一采样率
+///      ↓ ③ 按左/右给两轨乘不同增益（这一步就是"裁剪声道"）
+///      ↓ ④ 每句后面塞 4 秒纯静音，全部拼成一条立体声 WAV
+///   一个可以直接播放的 .wav 文件
+/// ```
+///
+/// 第 ③ 步的增益怎么给，见 [ChannelStyle]。这是整套方案里
+/// "听起来到底有没有左右感"的唯一旋钮，也是唯一会主观分歧的地方。
+class AudioGenerator {
+  AudioGenerator({TtsSynth? synth}) : _synth = synth ?? TtsSynth.instance;
+
+  final TtsSynth _synth;
+
+  /// 进度回调：0~1，附带当前在干嘛。
+  void Function(double progress, String stage)? onProgress;
+
+  bool _cancelled = false;
+
+  /// 请求停下（用户点了停止）。
+  void cancel() => _cancelled = true;
+
+  /// 生成。
+  ///
+  /// [targetSampleRate] 是整个文件统一用的采样率。不同手机的 TTS 采样率不同，
+  /// 统一成 24000 对语音足够，而且体积只有 44100 的一半。
+  ///
+  /// 返回生成的文件路径 + 实际时长。
+  Future<GenerateResult> generate(
+    List<ScriptLine> lines, {
+    ChannelStyle style = const ChannelStyle(),
+    int targetSampleRate = 24000,
+    String fileName = 'sleep_demo.wav',
+  }) async {
+    _cancelled = false;
+    if (lines.isEmpty) {
+      throw ArgumentError('稿子是空的');
+    }
+
+    final Directory dir = await getApplicationDocumentsDirectory();
+    final Directory work = Directory('${dir.path}/sleep_work');
+    if (!await work.exists()) {
+      await work.create(recursive: true);
+    }
+
+    // ── 1. 先把稿子里**不同的句子**合成一遍（去重）──
+    //
+    // 关键优化：数到 1~10 循环，"一"会出现几十次。
+    // 如果每出现一次就合成一次，30 分钟要合成 350 次，
+    // 手机要跑十几分钟，流量和电量都不值。
+    // 去重后最多只需要合成"1~10 个字 + 几句提醒" ≈ 15 次。
+    final Map<String, Int16List> cache = <String, Int16List>{};
+    final List<String> unique = <String>[];
+    for (final ScriptLine line in lines) {
+      if (!cache.containsKey(line.text)) {
+        cache[line.text] = Int16List(0);
+        unique.add(line.text);
+      }
+    }
+
+    L.i('GEN', '稿子 ${lines.length} 句，去重后只需合成 ${unique.length} 句');
+
+    int done = 0;
+    for (final String text in unique) {
+      if (_cancelled) throw const GenerateCancelled();
+
+      onProgress?.call(
+        done / (unique.length + 1) * 0.9,
+        '合成中 ${done + 1}/${unique.length}：$text',
+      );
+
+      final String safe = _safeName(text);
+      final String path = '${work.path}/seg_$safe.wav';
+
+      try {
+        final SynthResult r = await _synth.synthesizeToPcm(text, path);
+        Int16List pcm = r.pcm.samples;
+        final int ch = r.pcm.channels;
+
+        // ── 2. 加工：裁静音 → 重采样 → 归一化 ──
+        pcm = trimSilence(
+          pcm, ch,
+          sampleRate: r.pcm.sampleRate,
+          padMs: 30,
+        );
+        if (pcm.isEmpty) {
+          L.w('GEN', '"$text" 合成出来全是静音，跳过');
+          cache[text] = pcm;
+          done++;
+          continue;
+        }
+        pcm = resampleTo(pcm, ch, r.pcm.sampleRate, targetSampleRate);
+        pcm = normalizePeak(pcm);
+
+        cache[text] = pcm;
+        L.d('GEN', '"$text" 加工完成：${pcm.length ~/ ch} 帧');
+      } catch (e) {
+        if (e is TtsUnsupportedException) rethrow;
+        L.e('GEN', '"$text" 合成失败', e);
+        // 单句失败不炸整个流程 —— 助眠音频少一句不影响大局，
+        // 但整个生成失败你就没东西听了。跳过并记账。
+        cache[text] = Int16List(0);
+      }
+      done++;
+    }
+
+    if (_cancelled) throw const GenerateCancelled();
+
+    // ── 3. 按稿子顺序拼成一条完整音频 ──
+    onProgress?.call(0.92, '拼接音频…');
+
+    final WavBuilder wav = WavBuilder(targetSampleRate);
+    for (final ScriptLine line in lines) {
+      final Int16List pcm = cache[line.text] ?? Int16List(0);
+      final ChannelStyle.Gains g = style.gainsFor(line.side);
+
+      if (pcm.isNotEmpty) {
+        // 弱势那一轨延后 delayMs 毫秒，制造方向感（Haas 效应）
+        final double dL = line.side == Side.right ? style.delayMs : 0.0;
+        final double dR = line.side == Side.left ? style.delayMs : 0.0;
+
+        wav.addPcm(
+          pcm,
+          channels: 1, // 已重采样成单声道，进 WavBuilder 时再做左右分配
+          gainLeft: g.left,
+          gainRight: g.right,
+          delayLeftMs: dL,
+          delayRightMs: dR,
+          fadeMs: 10,
+        );
+      }
+
+      // ── 4. 句号后面那段停顿 ──
+      //
+      // 注意这里是**精确**的 4 秒：按采样率换算成帧数，
+      // 和句子本身的长度无关。你要求的"遇到句号就停 4 秒"就靠这一行。
+      wav.addSilence(line.gapAfter);
+    }
+
+    if (_cancelled) throw const GenerateCancelled();
+
+    // ── 写盘 ──
+    final String outPath = '${work.path}/$fileName';
+    final File out = File(outPath);
+    await out.writeAsBytes(wav.build(), flush: true);
+
+    // 顺手清掉临时分段，省手机空间（10 分钟音频大约 50MB 临时文件）
+    for (final String text in unique) {
+      final File f = File('${work.path}/seg_${_safeName(text)}.wav');
+      if (await f.exists()) {
+        try {
+          await f.delete();
+        } catch (_) {
+          // 删不掉不影响播放，忽略
+        }
+      }
+    }
+
+    onProgress?.call(1.0, '完成');
+
+    final GenerateResult result = GenerateResult(
+      path: outPath,
+      duration: wav.duration,
+      sampleRate: targetSampleRate,
+      lineCount: lines.length,
+      synthCount: unique.length,
+    );
+    L.i('GEN', '生成完成 ${result.path} 时长 ${result.duration}');
+    return result;
+  }
+
+  static String _safeName(String s) {
+    // 文件名只用 ASCII，避免某些系统上中文路径写不进去
+    final int code = s.hashCode & 0x7fffffff;
+    return 'w${code.toRadixString(16)}';
+  }
+}
+
+class GenerateResult {
+  const GenerateResult({
+    required this.path,
+    required this.duration,
+    required this.sampleRate,
+    required this.lineCount,
+    required this.synthCount,
+  });
+
+  final String path;
+  final Duration duration;
+  final int sampleRate;
+  final int lineCount;
+
+  /// 实际合成（调 TTS）的句数。去重后的数量，通常远小于 [lineCount]。
+  final int synthCount;
+}
+
+class GenerateCancelled implements Exception {
+  const GenerateCancelled();
+  @override
+  String toString() => '已取消';
+}
+
+/// 声道风格 —— **整个方案唯一需要靠耳朵调的东西**。
+///
+/// 这是我要跟你说实话的地方
+/// ------------------------
+/// 用"给某一轨乘系数"来实现左右声道，有一个物理上限：
+///
+/// TTS 出来的 L 和 R 两条轨**内容完全一样**（假立体声，声像在正中间）。
+/// 对这种情况：
+///
+///   · 只把右轨压到 0                       → 声音变轻，但仍在正中间
+///   · 反过来把左轨放大、右轨压 0            → 偏心一点点，主要效果是变响
+///
+/// 因为左右两轨同相位，**没法靠调增益让它真的"跑到耳朵外面"**。
+/// 真要明显偏侧，得让两轨有相位差（Time-of-Arrival 错位）——
+/// 也就是你最初说的"左右声道稍微错开一下"。
+///
+/// 下面 [delayMs] 就是干这个用的：把弱的那一轨延后几毫秒，
+/// 利用人耳的"先入为主"效应（Haas effect），大脑会把声源定位到**先到的**那只耳朵。
+/// 0.5~1.5ms 是能听出方向又不至于变成回声的甜区。
+class ChannelStyle {
+  const ChannelStyle({
+    this.strongGain = 1.0,
+    this.weakGain = 0.08,
+    this.centerGain = 1.0,
+    this.delayMs = 0.0,
+  });
+
+  /// 目标那一侧的增益。1.0 = 原样。
+  final double strongGain;
+
+  /// 另一侧的增益。越小方向感越强，但整体音量也越小。
+  ///
+  /// 0.0 = 完全单耳（只剩一只耳朵出声）。
+  /// 0.08 ≈ 听感上基本只在目标侧，但另一侧不是"断掉"的，
+  ///        这点残留很重要：完全单耳在夜深人静时显得很"假"、很刺。
+  final double weakGain;
+
+  /// 居中（走神提醒）时两边的增益。
+  final double centerGain;
+
+  /// 弱势侧的延迟（毫秒）。0 = 不延迟，纯靠增益。
+  /// 这是"左右稍微错开"的实现：给出一丝丝方向感，不改音色。
+  final double delayMs;
+
+  Gains gainsFor(Side side) {
+    switch (side) {
+      case Side.left:
+        return Gains(left: strongGain, right: weakGain);
+      case Side.right:
+        return Gains(left: weakGain, right: strongGain);
+      case Side.center:
+        return Gains(left: centerGain, right: centerGain);
+    }
+  }
+
+  ChannelStyle copyWith({
+    double? strongGain,
+    double? weakGain,
+    double? centerGain,
+    double? delayMs,
+  }) {
+    return ChannelStyle(
+      strongGain: strongGain ?? this.strongGain,
+      weakGain: weakGain ?? this.weakGain,
+      centerGain: centerGain ?? this.centerGain,
+      delayMs: delayMs ?? this.delayMs,
+    );
+  }
+
+  /// 预设：给 UI 上的三档。
+  static const ChannelStyle soft = ChannelStyle(
+    strongGain: 1.0,
+    weakGain: 0.25,
+    delayMs: 0,
+  );
+
+  static const ChannelStyle medium = ChannelStyle(
+    strongGain: 1.0,
+    weakGain: 0.08,
+    delayMs: 0.6,
+  );
+
+  static const ChannelStyle hard = ChannelStyle(
+    strongGain: 1.0,
+    weakGain: 0.0,
+    delayMs: 0,
+  );
+
+  class Gains {
+    const Gains({required this.left, required this.right});
+    final double left;
+    final double right;
+
+    @override
+    String toString() =>
+        'L=${left.toStringAsFixed(2)} R=${right.toStringAsFixed(2)}';
+  }
+}

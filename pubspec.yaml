@@ -17,6 +17,10 @@ dependencies:
   shared_preferences: ^2.2.2
   # 拿应用私有目录，崩溃日志要写到那里（卸载才清，系统不会随便删）
   path_provider: ^2.1.2
+  # 系统 TTS：先合成到文件，再自己做左右声道加工（睡眠 APP 用）
+  flutter_tts: ^4.2.3
+  # 播放合成好的 wav（睡眠 APP 用）
+  audioplayers: ^6.1.0
 
 dev_dependencies:
   flutter_test:

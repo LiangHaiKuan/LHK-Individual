@@ -58,6 +58,24 @@ def main():
         s = s.replace('<application', perms + '\n    <application', 1)
         log('已注入网络权限')
 
+    # ── 1.2 TTS 服务查询（Android 11+ 必须声明）──
+    #
+    # flutter_tts 的官方文档明确要求：targetSdk 30+ 的 App 想在 Android 11+
+    # 上用系统 TTS，必须在 manifest 里声明要"看见" TTS 服务，
+    # 否则 TextToSpeech 初始化直接失败，synthesizeToFile 一个字节都不写。
+    # 表现就是"合成出来是 0 字节"，排查起来很费劲，所以提前加。
+    if 'android.intent.action.TTS_SERVICE' not in s:
+        queries = (
+            '    <queries>\n'
+            '        <intent>\n'
+            '            <action android:name="android.intent.action.TTS_SERVICE" />\n'
+            '        </intent>\n'
+            '    </queries>\n'
+        )
+        # <queries> 必须是 <manifest> 的直接子元素，且要在 <application> 之前
+        s = s.replace('<application', queries + '\n    <application', 1)
+        log('已注入 TTS 服务查询')
+
     # ── 2. 明文 HTTP ──
     if 'usesCleartextTraffic' not in s:
         s = s.replace(

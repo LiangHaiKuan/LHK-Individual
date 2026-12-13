@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/env.dart';
+import '../sleep/sleep_page.dart';
 import 'changelog_page.dart';
 import 'debug_page.dart';
 
@@ -8,6 +9,9 @@ import 'debug_page.dart';
 ///
 /// 基座本身不做业务，界面越空越好 —— 以后每个项目只往这里放自己的内容，
 /// 调试相关的入口一律收进右上角「⋮」里，不占地方也不干扰业务界面。
+///
+/// 现在这个分支（睡眠APP）的首页直接进睡眠 Demo，不再留白：
+/// 你要的是躺下就能用的东西，多点一下都嫌烦。
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
 
@@ -44,8 +48,9 @@ class HomePage extends StatelessWidget {
           ),
         ],
       ),
-      // 空白：基座不占业务的地方
-      body: const SizedBox.expand(),
+      // 这个分支（睡眠APP）的业务界面就是睡眠页。
+      // 调试入口留在右上角「⋮」里，业务界面保持干净。
+      body: const SleepPage(),
     );
   }
 }

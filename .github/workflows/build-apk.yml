@@ -23,6 +23,9 @@ on:
   push:
     branches:
       - main
+      # 功能分支也编译：睡眠APP 这种一边试一边改的分支，
+      # 必须能自己出包试听，不然每改一次都要先合回 main。
+      - '睡眠APP'
   workflow_dispatch:
     inputs:
       universal:
@@ -331,3 +334,31 @@ jobs:
           python3 .github/scripts/clean_release_assets.py \
             --repo "${{ github.repository }}" \
             --tag latest --keep 3
+
+      # ────────────────────────────────────────────────
+      # 功能分支的包，单独挂一个 tag，不碰 latest。
+      #
+      # 为什么必须分开：latest 是"你现在手机上用的那一版"。
+      # 如果试新东西也往 latest 上传，你哪天忘了切回来，装到的就是
+      # 半成品。所以分支包只挂在自己的 tag 上，想装的时候自己去拿。
+      # ────────────────────────────────────────────────
+      - name: 功能分支：挂到分支专属 tag
+        if: ${{ github.event_name == 'push' && github.ref_name != 'main' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: branch-${{ github.ref_name }}
+          name: 分支版 · ${{ github.ref_name }}
+          body: |
+            ## ${{ env.APP_NAME }} — ${{ github.ref_name }} #${{ github.run_number }}
+
+            这是**功能分支**的包，不是正式版。正式版看 `latest`。
+
+            | 项 | 值 |
+            |---|---|
+            | 分支 | ${{ github.ref_name }} |
+            | 构建号 | ${{ github.run_number }} |
+            | 架构 | arm64-v8a（新手机） |
+          files: ${{ steps.apkname.outputs.path }}
+          draft: false
+          prerelease: true
+          fail_on_unmatched_files: true
