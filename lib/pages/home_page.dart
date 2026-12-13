@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/env.dart';
+import '../debug/heartbeat.dart';
 import '../debug/log_bus.dart';
 import '../debug/log_page.dart';
 import '../debug/log_server.dart';
@@ -158,6 +159,8 @@ class _HomePageState extends State<HomePage> {
                 _kv('电脑连接数', '${s.clientCount}'),
                 _kv('UDP 广播', beaconOk ? '正常' : '未发出'),
                 _kv('缓冲行数', '${LogBus.instance.count}'),
+                _kv('心跳',
+                    Heartbeat.instance.running ? '#${Heartbeat.instance.count}' : '已暂停'),
               ],
             ),
             const SizedBox(height: 4),
@@ -220,10 +223,26 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
           const Divider(height: 1),
+          SwitchListTile(
+            secondary: const Icon(Icons.favorite_border),
+            title: const Text('心跳日志（每秒一条）'),
+            subtitle: Text(
+              Heartbeat.instance.running
+                  ? '在跑：#${Heartbeat.instance.count} · 已跑 ${Heartbeat.instance.uptime}'
+                  : '已暂停',
+              style: const TextStyle(fontSize: 12),
+            ),
+            value: Heartbeat.instance.running,
+            onChanged: (_) {
+              Heartbeat.instance.toggle();
+              setState(() {});
+            },
+          ),
+          const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.bolt_outlined),
             title: const Text('写一条测试日志'),
-            subtitle: const Text('验证「手机 → 电脑」这条路到底通没通'),
+            subtitle: const Text('除了心跳，还能手动打个点，看「手机 → 电脑」这条路'),
             onTap: () {
               L.i('TEST', '测试日志 ${DateTime.now().toIso8601String()}');
               ScaffoldMessenger.of(context).showSnackBar(

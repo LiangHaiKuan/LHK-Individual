@@ -1,21 +1,30 @@
 @echo off
-chcp 65001 >nul
-title çœ‹æ‰‹æœºæ—¥å¿—ï¼ˆå±€åŸŸç½‘ï¼Œä¸ç”¨æ•°æ®çº¿ï¼‰
+rem ============================================================
+rem  ÖØÒª£º±¾ÎÄ¼þ±ØÐë±£´æÎª GBK / ANSI ±àÂë
+rem  ÖÐÎÄ Windows µÄ cmd Ö»ÈÏ GBK£»´æ³É UTF-8 »áÈÃÖÐÎÄºÍÃüÁî´íÎ»£¬
+rem  ±¨ "'ho' ²»ÊÇÄÚ²¿»òÍâ²¿ÃüÁî" Ö®Àà£¬Ë«»÷ºó´°¿ÚÒ»ÉÁ¾ÍÍË¡£
+rem  ¼ÇÊÂ±¾Áí´æÎªÊ±Ñ¡¡¸ANSI¡¹£»VSCode ÓÒÏÂ½ÇÑ¡ GB18030/GBK ÔÙ±£´æ¡£
+rem ============================================================
+chcp 936 >nul
+title ¿´ÊÖ»úÈÕÖ¾£¨¾ÖÓòÍø£¬²»ÐèÒªÊý¾ÝÏß£©
 cd /d "%~dp0"
 
 where python >nul 2>nul
-if errorlevel 1 (
-    echo.
-    echo  [ç¼º Python] è¿™å°ç”µè„‘æ²¡æ‰¾åˆ° python å‘½ä»¤ã€‚
-    echo    è£…ä¸€ä¸ª Python 3ï¼ˆå®‰è£…æ—¶å‹¾é€‰ Add Python to PATHï¼‰å°±èƒ½ç”¨è¿™ä¸ªæ–¹å¼ã€‚
-    echo    æˆ–è€…æ”¹ç”¨æ•°æ®çº¿æ–¹æ¡ˆï¼š1-æŸ¥çœ‹æ—¥å¿—.bat
-    echo.
-    pause
-    exit /b 1
-)
+if errorlevel 1 goto NOPY
 
-python "tools\logview.py" %*
-
+echo ÕýÔÚÆô¶¯ÈÕÖ¾½ÓÊÕÆ÷¡­£¨Ctrl+C ÍË³ö£©
 echo.
-echo æ—¥å¿—å·²ä¿å­˜åœ¨ tools\æ—¥å¿—\ ç›®å½•ä¸‹ï¼ˆåªç•™æœ€è¿‘ 30 åˆ†é’Ÿï¼‰
+python "tools\logview.py" %*
+echo.
+echo ÈÕÖ¾ÒÑ±£´æÔÚ tools\ÈÕÖ¾ Ä¿Â¼ÏÂ£¨Ö»Áô×î½ü 30 ·ÖÖÓ£©
 pause
+exit /b 0
+
+:NOPY
+echo.
+echo  [È± Python] ÕâÌ¨µçÄÔÃ»ÕÒµ½ python ÃüÁî¡£
+echo   ×°Ò»¸ö Python 3£¨°²×°Ê±¹´Ñ¡ Add Python to PATH£©¾ÍÄÜÓÃÕâ¸ö·½Ê½¡£
+echo   »òÕß¸ÄÓÃÊý¾ÝÏß·½°¸£º1-²é¿´ÈÕÖ¾.bat
+echo.
+pause
+exit /b 1

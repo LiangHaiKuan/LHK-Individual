@@ -1,9 +1,14 @@
 @echo off
-chcp 65001 >nul
-title æŸ¥çœ‹æ‰‹æœºæ—¥å¿—ï¼ˆadb æ–¹æ¡ˆï¼Œéœ€è¦æ•°æ®çº¿ï¼‰
+rem ============================================================
+rem  ÖØÒª£º±¾ÎÄ¼þ±ØÐë±£´æÎª GBK / ANSI ±àÂë£¨cmd Ö»ÈÏ GBK£©
+rem  ´æ³É UTF-8 »áÈÃÖÐÎÄºÍÃüÁî´íÎ»£¬±¨ "'ho' ²»ÊÇÄÚ²¿»òÍâ²¿ÃüÁî"¡£
+rem ============================================================
+chcp 936 >nul
+title ²é¿´ÊÖ»úÈÕÖ¾£¨adb ·½°¸£¬ÐèÒªÊý¾ÝÏß£©
 setlocal enabledelayedexpansion
+cd /d "%~dp0"
 
-rem â”€â”€ è‡ªåŠ¨æ‰¾ adbï¼šå…ˆæ‰¾å¸¸è§å®‰è£…ä½ç½®ï¼Œå†æ‰¾ PATH â”€â”€
+rem ---- ×Ô¶¯ÕÒ adb£ºÏÈ¿´³£¼û°²×°Î»ÖÃ£¬ÔÙ¿´ PATH ----
 set "ADB="
 for %%p in (
   "%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"
@@ -12,34 +17,19 @@ for %%p in (
   "D:\platform-tools\adb.exe"
   "E:\tools\platform-tools\adb.exe"
   "E:\platform-tools\adb.exe"
-) do (
-  if exist %%p if not defined ADB set "ADB=%%~p"
-)
+) do if exist %%p if not defined ADB set "ADB=%%~p"
+
 if not defined ADB (
   for /f "delims=" %%i in ('where adb 2^>nul') do if not defined ADB set "ADB=%%i"
 )
 
-if not defined ADB (
-  echo.
-  echo  [æ²¡è£… adb] è¿™å°ç”µè„‘ä¸Šæ²¡æœ‰ Android platform-toolsï¼Œ
-  echo  æ‰€ä»¥è¿™ä¸ªè„šæœ¬ä»¥å‰ä¸€ç›´æ²¡ååº” â€”â€” ä¸æ˜¯æ“ä½œé—®é¢˜ã€‚
-  echo.
-  echo  è¦è£…çš„è¯ï¼š
-  echo    1^) ä¸‹è½½ https://developer.android.com/tools/releases/platform-tools
-  echo    2^) è§£åŽ‹åˆ° E:\tools\platform-tools\  ^(è„šæœ¬ä¼šè‡ªåŠ¨æ‰¾åˆ°^)
-  echo.
-  echo  å¹³æ—¶çœ‹æ—¥å¿—ä¸ç”¨è¿™ä¹ˆéº»çƒ¦ï¼Œç›´æŽ¥åŒå‡»ã€Œçœ‹æ—¥å¿—.batã€å°±è¡Œï¼Œ
-  echo  èµ°å±€åŸŸç½‘ï¼Œä¸éœ€è¦æ•°æ®çº¿ã€ä¸éœ€è¦ adbã€‚
-  echo.
-  pause
-  exit /b 1
-)
+if not defined ADB goto NOADB
 
-echo ä½¿ç”¨ adb: %ADB%
+echo Ê¹ÓÃ adb£º%ADB%
 echo.
 echo ============================================
-echo   1. æ•°æ®çº¿è¿žæ‰‹æœºï¼Œæ‰‹æœºå¼¹çª—é€‰ã€Œå…è®¸ USB è°ƒè¯•ã€
-echo   2. ä¸‹é¢èƒ½çœ‹åˆ°è®¾å¤‡åºåˆ—å·æ‰è¯´æ˜Žè¿žä¸Šäº†
+echo   1. Êý¾ÝÏßÁ¬ÊÖ»ú£¬ÊÖ»úµ¯´°Ñ¡¡¸ÔÊÐí USB µ÷ÊÔ¡¹
+echo   2. ÏÂÃæÄÜ¿´µ½Éè±¸ÐòÁÐºÅ£¬²ÅËµÃ÷ÕæµÄÁ¬ÉÏÁË
 echo ============================================
 echo.
 "%ADB%" devices
@@ -48,19 +38,42 @@ echo.
 set /a COUNT=0
 for /f "skip=1 tokens=1,2" %%a in ('"%ADB%" devices') do if not "%%b"=="" set /a COUNT+=1
 
-if %COUNT%==0 (
-  echo [æ²¡æœ‰è®¾å¤‡] æ£€æŸ¥ï¼šçº¿æ˜¯ä¸æ˜¯åªèƒ½å……ç”µ / æ‰‹æœºæ²¡å¼¹çª— / é©±åŠ¨æ²¡è£… /
-  echo           å°ç±³è¦é¢å¤–å¼€ã€ŒUSB è°ƒè¯•ï¼ˆå®‰å…¨è®¾ç½®ï¼‰ã€
-  pause
-  exit /b 1
-)
-if %COUNT% GTR 1 (
-  echo [æœ‰å¤šå°è®¾å¤‡] adb ä¸çŸ¥é“è¯¥ç”¨å“ªå°ï¼Œè¯·æ‹”æŽ‰å¤šä½™çš„æ‰‹æœºã€‚
-  pause
-  exit /b 1
-)
+if %COUNT%==0 goto NODEV
+if %COUNT% GTR 1 goto MANYDEV
 
-echo ---------- åªæ˜¾ç¤º App ä¸Žå´©æºƒæ—¥å¿—ï¼ˆCtrl+C é€€å‡ºï¼‰----------
+echo ---------- Ö»ÏÔÊ¾ App Óë±ÀÀ£ÈÕÖ¾£¨Ctrl+C ÍË³ö£©----------
 echo.
 "%ADB%" logcat -v time -s flutter:I AndroidRuntime:E chromium:E
 pause
+exit /b 0
+
+:NODEV
+echo [Ã»ÓÐÉè±¸] ¼ì²éÕâ¼¸Ïî£º
+echo   ÏßÊÇ²»ÊÇÖ»ÄÜ³äµç / ÊÖ»úÓÐÃ»ÓÐµ¯¡¸ÔÊÐíµ÷ÊÔ¡¹/ Çý¶¯×°Ã»×°
+echo   Ð¡Ã×ºìÃ×»¹Òª¶îÍâ´ò¿ª¡¸USB µ÷ÊÔ£¨°²È«ÉèÖÃ£©¡¹
+echo.
+echo   ÈÕ³£¿´ÈÕÖ¾²»ÓÃÕâÃ´Âé·³£¬Ë«»÷¡¸¿´ÈÕÖ¾.bat¡¹×ß¾ÖÓòÍø¾ÍÐÐ¡£
+echo.
+pause
+exit /b 1
+
+:MANYDEV
+echo [ÓÐ¶àÌ¨Éè±¸] adb ²»ÖªµÀ¸ÃÁ¬ÄÄÌ¨£¬°Îµô¶àÓàµÄÊÖ»úÔÙÊÔ¡£
+echo.
+pause
+exit /b 1
+
+:NOADB
+echo.
+echo  [Ã»×° adb] ÕâÌ¨µçÄÔÉÏÃ»ÓÐ Android platform-tools£¬
+echo  ËùÒÔÕâ¸ö½Å±¾ÒÔÇ°Ò»Ö±Ã»·´Ó¦ ¡ª¡ª ²»ÊÇ²Ù×÷´íÁË¡£
+echo.
+echo  Òª×°µÄ»°£º
+echo    1) ÏÂÔØ https://developer.android.com/tools/releases/platform-tools
+echo    2) ½âÑ¹µ½ E:\tools\platform-tools\ £¬½Å±¾»á×Ô¶¯ÕÒµ½
+echo.
+echo  ÈÕ³£¿´ÈÕÖ¾²»ÓÃÕâÃ´Âé·³£¬Ö±½ÓË«»÷¡¸¿´ÈÕÖ¾.bat¡¹£¬
+echo  ×ß¾ÖÓòÍø£¬²»ÐèÒªÊý¾ÝÏß¡¢²»ÐèÒª adb¡£
+echo.
+pause
+exit /b 1

@@ -1,9 +1,14 @@
 @echo off
-chcp 65001 >nul
-title å®‰è£… APK åˆ°æ‰‹æœº
+rem ============================================================
+rem  ÖØÒª£º±¾ÎÄ¼ş±ØĞë±£´æÎª GBK / ANSI ±àÂë£¨cmd Ö»ÈÏ GBK£©
+rem  ´æ³É UTF-8 »áÈÃÖĞÎÄºÍÃüÁî´íÎ»£¬±¨ "'ho' ²»ÊÇÄÚ²¿»òÍâ²¿ÃüÁî"¡£
+rem ============================================================
+chcp 936 >nul
+title °²×° APK µ½ÊÖ»ú
 setlocal enabledelayedexpansion
+cd /d "%~dp0"
 
-rem â”€â”€ è‡ªåŠ¨æ‰¾ adb â”€â”€
+rem ---- ×Ô¶¯ÕÒ adb ----
 set "ADB="
 for %%p in (
   "%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"
@@ -12,36 +17,40 @@ for %%p in (
   "D:\platform-tools\adb.exe"
   "E:\tools\platform-tools\adb.exe"
   "E:\platform-tools\adb.exe"
-) do (
-  if exist %%p if not defined ADB set "ADB=%%~p"
-)
+) do if exist %%p if not defined ADB set "ADB=%%~p"
+
 if not defined ADB (
   for /f "delims=" %%i in ('where adb 2^>nul') do if not defined ADB set "ADB=%%i"
 )
 
-if not defined ADB (
-  echo.
-  echo  [æ²¡è£… adb] æ‰¾ä¸åˆ° adb.exeã€‚
-  echo  è£…æ³•ï¼šä¸‹è½½ platform-tools è§£å‹åˆ° E:\tools\platform-tools\
-  echo        https://developer.android.com/tools/releases/platform-tools
-  echo.
-  echo  ä¹Ÿå¯ä»¥ç›´æ¥åœ¨æ‰‹æœºä¸Šç‚¹ APK å®‰è£…ï¼Œä¸ç”¨ç”µè„‘ã€‚
-  echo.
-  pause
-  exit /b 1
-)
+if not defined ADB goto NOADB
 
-if "%~1"=="" (
-    echo ç”¨æ³•ï¼šæŠŠ apk æ–‡ä»¶æ‹–åˆ°è¿™ä¸ª bat æ–‡ä»¶ä¸Šå³å¯å®‰è£…
-    echo.
-    echo å½“å‰è¿æ¥çš„è®¾å¤‡ï¼š
-    "%ADB%" devices
-    pause
-    exit /b
-)
+if "%~1"=="" goto USAGE
 
-echo æ­£åœ¨å®‰è£…ï¼š%~1
+echo ÕıÔÚ°²×°£º%~1
 "%ADB%" install -r "%~1"
 echo.
-echo å®‰è£…ç»“æŸï¼Œè¯·åˆ°æ‰‹æœºä¸Šæ‰“å¼€ã€Œè°ƒè¯•åŸºåº§ã€
+echo °²×°½áÊø£¬Çëµ½ÊÖ»úÉÏ´ò¿ª¡¸µ÷ÊÔ»ù×ù¡¹
+echo.
 pause
+exit /b 0
+
+:USAGE
+echo ÓÃ·¨£º°Ñ apk ÎÄ¼şÖ±½ÓÍÏµ½Õâ¸ö bat ÎÄ¼şÉÏ£¬¾Í»á×Ô¶¯°²×°¡£
+echo.
+echo µ±Ç°Á¬½ÓµÄÉè±¸£º
+"%ADB%" devices
+echo.
+pause
+exit /b 0
+
+:NOADB
+echo.
+echo  [Ã»×° adb] ÕÒ²»µ½ adb.exe¡£
+echo  ×°·¨£ºÏÂÔØ platform-tools ½âÑ¹µ½ E:\tools\platform-tools\
+echo        https://developer.android.com/tools/releases/platform-tools
+echo.
+echo  Ò²¿ÉÒÔÖ±½Ó°Ñ APK ´«µ½ÊÖ»úÉÏ£¬ÔÚÊÖ»úÉÏµã°²×°£¬²»ÓÃµçÄÔ¡£
+echo.
+pause
+exit /b 1

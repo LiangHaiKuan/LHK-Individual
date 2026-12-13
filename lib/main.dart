@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'app/app.dart';
 import 'core/env.dart';
+import 'debug/heartbeat.dart';
 import 'debug/log_bus.dart';
 import 'debug/log_server.dart';
 
@@ -30,6 +31,8 @@ void main() {
 
       if (Env.channelEnabled) {
         await LogServer.instance.start();
+        // 每秒一条心跳：界面计数器在跳、电脑端日志在滚，就说明链路活着
+        Heartbeat.instance.start();
       } else {
         L.w('BOOT', '日志通道未开启（release 包默认关闭，可用 --dart-define=LOG_IN_RELEASE=true 打开）');
       }
