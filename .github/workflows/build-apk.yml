@@ -280,6 +280,20 @@ jobs:
         id: apkname
         run: python3 .github/scripts/name_artifact.py
 
+      - name: 确认 output 有值（action-gh-release 拿不到就会传错文件）
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          echo "output.path = [${{ steps.apkname.outputs.path }}]"
+          echo "output.name = [${{ steps.apkname.outputs.name }}]"
+          echo "output.size = [${{ steps.apkname.outputs.size }}]"
+          echo "--- 目录里实际有哪些 apk ---"
+          ls -lh build/app/outputs/flutter-apk/
+          if [ -z "${{ steps.apkname.outputs.path }}" ]; then
+            echo "::error::output.path 是空的，action-gh-release 会传错文件"
+            exit 1
+          fi
+          echo "output 检查通过"
+
       - name: 更新「最新版」下载页
         if: ${{ github.event_name == 'push' }}
         uses: softprops/action-gh-release@v3
