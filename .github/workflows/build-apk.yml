@@ -1,9 +1,11 @@
 name: Build APK
 
-# 触发方式：推送到 main 分支，或在网页上手动点 "Run workflow"
+# 推到 main 就自动编译；也可以在网页 Actions 页面点 "Run workflow" 手动跑。
+# 用 GitHub 的免费 Ubuntu 机器，本机不用装 Flutter / Android SDK。
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -30,21 +32,41 @@ jobs:
       - name: 查看版本
         run: flutter --version
 
-      - name: 生成安卓工程（与当前 Flutter 版本匹配）
-        run: flutter create --platforms=android --org com.lhk --project-name hello_demo .
+      # 仓库里不存 android/ 目录，每次现场生成，避免 Flutter 升级后本地工程过期
+      - name: 生成安卓工程
+        run: flutter create --platforms=android --org com.lhk --project-name lhk_base .
 
       - name: 设置 APP 显示名
-        run: sed -i 's/android:label="hello_demo"/android:label="你好Demo"/' android/app/src/main/AndroidManifest.xml
+        run: |
+          sed -i 's/android:label="lhk_base"/android:label="调试基座"/' android/app/src/main/AndroidManifest.xml
+          grep -n 'android:label' android/app/src/main/AndroidManifest.xml
+
+      - name: 注入 Android 配置（网络权限 / 明文 HTTP）
+        # 独立脚本，避免 heredoc 里的 ${...} 被 Actions 当表达式解析
+        run: python3 .github/scripts/inject_android.py
+
+      - name: 校验注入结果
+        run: |
+          echo "=== 权限 ==="
+          grep -o 'android.permission.[A-Z_]*' android/app/src/main/AndroidManifest.xml | sort -u
+          echo "=== cleartext ==="
+          grep -o 'usesCleartextTraffic="[a-z]*"' android/app/src/main/AndroidManifest.xml
 
       - name: 拉取依赖
         run: flutter pub get
 
       - name: 编译 Debug APK
-        run: flutter build apk --debug
+        # --target-platform android-arm64：只打真机最常见架构，编得快包也小
+        # --dart-define 把分支名和构建号塞进 App，手机上就能查到「这个包是哪次编的」
+        run: |
+          flutter build apk --debug \
+            --target-platform android-arm64 \
+            --dart-define=BRANCH=${{ github.ref_name }} \
+            --dart-define=BUILD_TAG=${{ github.run_number }}
 
-      - name: 上传 APK（可下载）
+      - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
-          name: hello-demo-debug-apk
+          name: 调试基座-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
           retention-days: 30

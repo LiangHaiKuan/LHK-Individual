@@ -1,149 +1,43 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import 'scan_input/scan_input.dart';
+import 'app/app.dart';
+import 'core/env.dart';
+import 'debug/log_bus.dart';
+import 'debug/log_server.dart';
 
+/// 入口。
+///
+/// 顺序很重要，别调换：
+///   1. 建 zone（兜住所有异步异常）
+///   2. 初始化 binding
+///   3. 装日志捕获（之后所有输出都进总线）
+///   4. 起日志服务（电脑才连得上）
+///   5. runApp
 void main() {
-  runApp(const HelloApp());
-}
+  runZonedGuarded(
+    () async {
+      WidgetsFlutterBinding.ensureInitialized();
+      installGlobalCapture();
 
-class HelloApp extends StatelessWidget {
-  const HelloApp({super.key});
+      L.i(
+        'BOOT',
+        '启动 ${Env.displayName} v${Env.version} 构建 ${Env.buildTag} '
+        '分支 ${Env.branch} 模式 ${Env.modeName}',
+      );
+      L.i('BOOT', '设备 ${Env.deviceName}');
 
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: '你好Demo',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
-        useMaterial3: true,
-      ),
-      home: const HomePage(),
-    );
-  }
-}
+      if (Env.channelEnabled) {
+        await LogServer.instance.start();
+      } else {
+        L.w('BOOT', '日志通道未开启（release 包默认关闭，可用 --dart-define=LOG_IN_RELEASE=true 打开）');
+      }
 
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
-
-  @override
-  State<HomePage> createState() => _HomePageState();
-}
-
-class _HomePageState extends State<HomePage> {
-  int _heartbeat = 0;
-  Timer? _timer;
-
-  /// 扫码输入模块返回的一行一个码。
-  List<String>? _scanCodes;
-
-  @override
-  void initState() {
-    super.initState();
-    debugPrint('=== 你好Demo 启动成功 ===');
-    debugPrint('build mode: ${kDebugMode ? "debug" : "release"}');
-    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      setState(() => _heartbeat++);
-      debugPrint('心跳 $_heartbeat 次，运行中...');
-    });
-    // 启动时恢复扫码配置与黑白名单（黑箱子内部状态）。
-    ScanInput.config.load();
-    ScanInput.codeLists.load();
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  /// 黑箱子唯一调用点：进扫码 → 返回一串文本数据。
-  Future<void> _openScanInput() async {
-    final codes = await ScanInput.open(context);
-    if (codes == null) return;
-    if (!mounted) return;
-    setState(() => _scanCodes = codes);
-    debugPrint('[扫码模块] 返回 ${codes.length} 行：\n${codes.join('\n')}');
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('你好Demo'),
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-      ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.waving_hand, size: 72, color: Colors.orange),
-              const SizedBox(height: 24),
-              const Text(
-                '欢迎使用',
-                style: TextStyle(fontSize: 36, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '心跳：$_heartbeat 次',
-                style: const TextStyle(fontSize: 18, color: Colors.grey),
-              ),
-              const SizedBox(height: 32),
-
-              // ★ 扫码输入入口按钮（黑箱子）
-              FilledButton.icon(
-                icon: const Icon(Icons.qr_code_scanner, size: 22),
-                label: const Text('扫码输入', style: TextStyle(fontSize: 18)),
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 28, vertical: 14),
-                ),
-                onPressed: _openScanInput,
-              ),
-              const SizedBox(height: 8),
-              const Text('扫码个数设为 1 时，扫到即自动返回一行',
-                  style: TextStyle(fontSize: 12, color: Colors.grey)),
-
-              // 扫码返回的结果（一行一个码）
-              if (_scanCodes != null) ...[
-                const SizedBox(height: 24),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.checklist, size: 18),
-                            const SizedBox(width: 6),
-                            Text('扫码结果（${_scanCodes!.length} 行）',
-                                style: const TextStyle(
-                                    fontSize: 16, fontWeight: FontWeight.w600)),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        SelectableText(
-                          _scanCodes!.isEmpty
-                              ? '（空）'
-                              : _scanCodes!.join('\n'),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              fontFamily: 'monospace', fontSize: 15),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+      runApp(const BaseApp());
+    },
+    (Object error, StackTrace stack) {
+      L.e('zone', '未捕获异常：$error\n$stack');
+    },
+  );
 }

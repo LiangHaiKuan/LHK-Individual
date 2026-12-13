@@ -21,3 +21,8 @@ android/key.properties
 # 系统垃圾
 .DS_Store
 Thumbs.db
+
+# 电脑端日志接收器的落盘目录（本地生成，不入库）
+tools/日志/
+__pycache__/
+*.pyc
