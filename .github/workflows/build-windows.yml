@@ -126,32 +126,14 @@ jobs:
           echo "::error::没找到编译产物，看上面的编译日志"
           exit 1
 
-      - name: 写一份使用说明
+      - name: 把使用说明放进产物
         shell: bash
         run: |
-          cat > "${{ steps.find.outputs.dir }}/怎么用.txt" <<'TXT'
-调试基座 · Windows 桌面版
-=========================
-
-1. 把整个文件夹解压到任意位置
-   （不要只拿 exe，旁边的 dll 和 data 文件夹都要带着）
-2. 双击 lhk_base.exe 运行
-3. 第一次运行 Windows 可能弹「已保护你的电脑」：
-   点「更多信息」→「仍要运行」
-
-跟手机版什么关系
-----------------
-同一个工程编的，lib/ 代码完全一样，但数据不互通。
-电脑版主要用来验证界面和逻辑。
-日志通道也能跑：电脑自己当服务端，手机上也能连过来。
-
-手机上才有的手势在电脑上：
-· 长按 3 秒 / 5 秒 → 鼠标左键按住不放
-· 点击追踪 → 照常工作
-
-有问题把日志发给我。
-TXT
-          echo "说明已写入"
+          # 说明文件放在 docs/ 里，不在这里用 heredoc 现写。
+          # 原因：YAML 的 run: | 块要求所有行比 run: 缩进更深，
+          # heredoc 正文一顶格就把 YAML 块截断了，报 Invalid workflow file。
+          cp "docs/Windows版怎么用.txt" "${{ steps.find.outputs.dir }}/怎么用.txt"
+          echo "说明已放入产物"
 
       - name: 打包 zip
         id: zip
