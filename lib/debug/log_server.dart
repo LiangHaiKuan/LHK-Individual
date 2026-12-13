@@ -8,15 +8,16 @@ import 'log_bus.dart';
 /// 日志服务：**手机当服务端，电脑连进来收日志**。
 ///
 /// 两条腿：
-/// - TCP 47820 —— 传日志本体。有连接、有顺序、不丢包。
-/// - UDP 47821 —— 每 3 秒广播一次「我在 192.168.x.x:47820」。
+/// - TCP 47820（占用就 47821、47822…）—— 传日志本体。有连接、有顺序、不丢包。
+/// - UDP 47821 —— 每 3 秒广播一次「我在 192.168.x.x:实际端口」。
 ///
 /// 为什么日志本体不走 UDP：UDP 无连接、不重传，网络一忙就丢包乱序，
 /// 调试最怕「丢的正好是报错那一行」。所以 UDP 只负责让电脑**找到**手机，
 /// 找到之后一切数据走 TCP。
 ///
 /// 为什么手机做服务端：电脑不用知道手机 IP 也能连（靠广播发现），
-/// 而手机不用知道电脑 IP。换电脑、换网段都不会崩。
+/// 手机也不用知道电脑 IP。**换手机、换电脑、换网段都不用改代码**，
+/// 只要还在同一个路由器下就能自己找回来。
 class LogServer {
   LogServer._();
 
@@ -32,28 +33,48 @@ class LogServer {
 
   String? _ip;
   DateTime? _beaconAt;
+  int _beaconCount = 0;
+  int _port = Env.logPortBase;
 
   bool get running => _server != null;
-  int get port => Env.logPort;
+  int get port => _port;
   int get clientCount => _clients.length;
   String? get ip => _ip;
+  int get beaconCount => _beaconCount;
 
   /// 最近一次广播成功的时间（自检用）。
   DateTime? get beaconAt => _beaconAt;
 
-  String get address => '${_ip ?? '未联网'}:$port';
+  String get address => '${_ip ?? '未联网'}:$_port';
 
   Future<void> start() async {
     if (_server != null) return;
 
-    try {
-      _server = await ServerSocket.bind(
-        InternetAddress.anyIPv4,
-        port,
-        shared: true,
+    // 端口不写死：从基准往上找第一个能用的，找到哪个广播哪个
+    Object? lastErr;
+    for (int i = 0; i < Env.logPortCount; i++) {
+      final int p = Env.logPortBase + i;
+      try {
+        _server = await ServerSocket.bind(
+          InternetAddress.anyIPv4,
+          p,
+          shared: true,
+        );
+        _port = p;
+        if (i > 0) {
+          L.w('NET', '端口 ${Env.logPortBase} 被占用，自动改用 $p（电脑端会跟着走）');
+        }
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (_server == null) {
+      L.e(
+        'NET',
+        '端口 ${Env.logPortBase}~${Env.logPortBase + Env.logPortCount - 1} '
+        '全部绑定失败（被别的程序占满了？）：$lastErr',
       );
-    } catch (e) {
-      L.e('NET', '端口 $port 绑定失败（可能被别的程序占用）：$e');
       return;
     }
 
@@ -75,13 +96,13 @@ class LogServer {
     _beaconTimer?.cancel();
     _beaconTimer = null;
 
-    final keys = _subs.keys.toList();
-    for (final k in keys) {
-      final sub = _subs.remove(k);
+    final List<Socket> keys = _subs.keys.toList();
+    for (final Socket k in keys) {
+      final StreamSubscription<LogEntry>? sub = _subs.remove(k);
       await sub?.cancel();
     }
 
-    for (final c in List<Socket>.from(_clients)) {
+    for (final Socket c in List<Socket>.from(_clients)) {
       try {
         await c.close();
       } catch (_) {}
@@ -104,8 +125,8 @@ class LogServer {
 
     // 1) 先发「我是谁」+ 历史，这样电脑一连上就能看到崩溃前的现场
     try {
-      final info = jsonEncode(<String, Object?>{
-        'app': Env.appName,
+      final String info = jsonEncode(<String, Object?>{
+        'app': Env.appId,
         'name': Env.displayName,
         'ver': Env.version,
         'build': Env.buildTag,
@@ -113,14 +134,14 @@ class LogServer {
         'mode': Env.modeName,
         'dev': Env.deviceName,
         'ip': _ip,
-        'port': port,
+        'port': _port,
       });
-      final hist = LogBus.instance.snapshot();
-      final head = StringBuffer()
+      final List<LogEntry> hist = LogBus.instance.snapshot();
+      final StringBuffer head = StringBuffer()
         ..write('#HELLO $info\r\n')
         ..write('#HIST ${hist.length}\r\n');
       sock.add(utf8.encode(head.toString()));
-      for (final e in hist) {
+      for (final LogEntry e in hist) {
         sock.add(utf8.encode('${e.toLine()}\r\n'));
       }
     } catch (e) {
@@ -128,7 +149,8 @@ class LogServer {
     }
 
     // 2) 实时推
-    final sub = LogBus.instance.stream.listen((e) {
+    final StreamSubscription<LogEntry> sub =
+        LogBus.instance.stream.listen((LogEntry e) {
       try {
         sock.add(utf8.encode('${e.toLine()}\r\n'));
       } catch (_) {
@@ -145,7 +167,11 @@ class LogServer {
       cancelOnError: true,
     );
 
-    L.i('NET', '电脑连进来了（当前 ${_clients.length} 个客户端）');
+    String from = '?';
+    try {
+      from = sock.remoteAddress.address;
+    } catch (_) {}
+    L.i('NET', '电脑连进来了：$from（当前 ${_clients.length} 个客户端）');
   }
 
   void _drop(Socket sock) {
@@ -158,7 +184,7 @@ class LogServer {
   }
 
   void _onCommand(Socket sock, List<int> data) {
-    final text = utf8.decode(data, allowMalformed: true).trim().toUpperCase();
+    final String text = utf8.decode(data, allowMalformed: true).trim().toUpperCase();
     if (text.isEmpty) return;
     if (text == 'PING') {
       try {
@@ -174,6 +200,33 @@ class LogServer {
 
   // ─────────────────────── UDP：广播发现 ───────────────────────
 
+  /// 广播打三个地方，任何一个能通电脑就找得到：
+  /// 1. 255.255.255.255（全网广播，有些路由器会拦）
+  /// 2. 本网段的 xxx.xxx.xxx.255（定向广播，通常能过）
+  /// 3. BEACON_HOSTS 里手填的 IP（最保险，适合禁广播的网络）
+  List<InternetAddress> _beaconTargets() {
+    final List<InternetAddress> out = <InternetAddress>[];
+    void add(String s) {
+      try {
+        final InternetAddress a = InternetAddress(s);
+        if (!out.any((InternetAddress x) => x.address == a.address)) {
+          out.add(a);
+        }
+      } catch (_) {}
+    }
+
+    add('255.255.255.255');
+    final String? ip = _ip;
+    if (ip != null) {
+      final List<String> p = ip.split('.');
+      if (p.length == 4) add('${p[0]}.${p[1]}.${p[2]}.255');
+    }
+    for (final String h in Env.beaconHosts) {
+      add(h);
+    }
+    return out;
+  }
+
   Future<void> _startBeacon() async {
     try {
       _udp = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
@@ -183,25 +236,36 @@ class LogServer {
       return;
     }
 
+    final List<InternetAddress> targets = _beaconTargets();
+    L.i('NET', '广播目标：${targets.map((InternetAddress a) => a.address).join(' / ')}');
+
     void tick() {
-      final udp = _udp;
+      final RawDatagramSocket? udp = _udp;
       if (udp == null) return;
-      final payload = utf8.encode(jsonEncode(<String, Object?>{
+      final List<int> payload = utf8.encode(jsonEncode(<String, Object?>{
         'magic': 'LHKLOG1',
-        'app': Env.appName,
+        'app': Env.appId,
         'name': Env.displayName,
         'ver': Env.version,
         'build': Env.buildTag,
         'branch': Env.branch,
         'dev': Env.deviceName,
         'ip': _ip,
-        'port': port,
+        'port': _port,
+        'seq': _beaconCount + 1,
       }));
-      try {
-        udp.send(payload, InternetAddress('255.255.255.255'), Env.beaconPort);
+      bool any = false;
+      for (final InternetAddress t in targets) {
+        try {
+          udp.send(payload, t, Env.beaconPort);
+          any = true;
+        } catch (_) {
+          // 单个目标失败不算错
+        }
+      }
+      if (any) {
+        _beaconCount++;
         _beaconAt = DateTime.now();
-      } catch (_) {
-        // 广播失败不算错，电脑还能手输 IP
       }
     }
 
@@ -213,20 +277,21 @@ class LogServer {
 
   Future<String?> _localIp() async {
     try {
-      final nis = await NetworkInterface.list(
+      final List<NetworkInterface> nis = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
         includeLinkLocal: false,
       );
       String? fallback;
-      for (final ni in nis) {
-        for (final a in ni.addresses) {
-          final s = a.address;
+      for (final NetworkInterface ni in nis) {
+        for (final InternetAddress a in ni.addresses) {
+          final String s = a.address;
           if (s.startsWith('192.168.')) return s;
           if (s.startsWith('10.')) return s;
           if (s.startsWith('172.')) {
-            final parts = s.split('.');
-            final second = parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
+            final List<String> parts = s.split('.');
+            final int second =
+                parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
             if (second >= 16 && second <= 31) return s;
           }
           fallback ??= s;

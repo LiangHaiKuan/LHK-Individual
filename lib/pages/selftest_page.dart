@@ -148,7 +148,7 @@ class _SelfTestPageState extends State<SelfTestPage> {
     out.add(CheckItem(
       '编译信息',
       true,
-      '${Env.appName} v${Env.version} · 构建 ${Env.buildTag} · 分支 ${Env.branch} · ${Env.modeName}',
+      '${Env.appId} v${Env.version} · 构建 ${Env.buildTag} · 分支 ${Env.branch} · ${Env.modeName}',
     ));
 
     L.i('SELFTEST', '自检完成：${out.where((e) => !e.ok).length} 项异常 / 共 ${out.length} 项');

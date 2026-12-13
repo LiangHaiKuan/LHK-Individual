@@ -2,6 +2,10 @@ name: Build APK
 
 # 推到 main 就自动编译；也可以在网页 Actions 页面点 "Run workflow" 手动跑。
 # 用 GitHub 的免费 Ubuntu 机器，本机不用装 Flutter / Android SDK。
+#
+# 产物有两个：
+#   <应用名>-release.apk   小（~20MB），日常装这个
+#   <应用名>-debug.apk     大（~40MB），要看完整崩溃栈时才用
 on:
   push:
     branches:
@@ -29,42 +33,110 @@ jobs:
           channel: stable
           cache: true
 
-      - name: 查看版本
-        run: flutter --version
+      # ────────────────────────────────────────────────
+      # 签名证书：缓存住，别每次重新生成。
+      # 每次生成新的 debug keystore，签名就变，手机上必须「先卸载再装」。
+      # 缓存住同一份之后，覆盖安装就不用卸载了。
+      # ────────────────────────────────────────────────
+      - name: 恢复签名证书
+        uses: actions/cache@v4
+        with:
+          path: ~/.android
+          key: android-debug-keystore-v3
+
+      - name: 记住证书指纹（换证书会导致必须卸载重装）
+        run: |
+          KEYSTORE="$HOME/.android/debug.keystore"
+          if [ -f "$KEYSTORE" ]; then
+            echo "已复用缓存的签名证书"
+            keytool -list -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey 2>/dev/null \
+              | grep -E "SHA1|SHA256" || true
+          else
+            echo "首次构建，本次会生成新证书并缓存"
+          fi
+
+      - name: 安装图标依赖（Pillow + 中文字体）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          python3 -m pip install --quiet pillow
+
+      - name: 读取应用身份（名字 / 包名 / 版本）
+        run: python3 .github/scripts/read_identity.py
 
       # 仓库里不存 android/ 目录，每次现场生成，避免 Flutter 升级后本地工程过期
       - name: 生成安卓工程
-        run: flutter create --platforms=android --org com.lhk --project-name lhk_base .
-
-      - name: 设置 APP 显示名
         run: |
-          sed -i 's/android:label="lhk_base"/android:label="调试基座"/' android/app/src/main/AndroidManifest.xml
-          grep -n 'android:label' android/app/src/main/AndroidManifest.xml
+          flutter create --platforms=android \
+            --org "$APP_ORG" \
+            --project-name "$APP_PKG" \
+            .
 
-      - name: 注入 Android 配置（网络权限 / 明文 HTTP）
+      - name: 生成启动图标
+        run: python3 tools/make_icon.py --out build/app_icons
+
+      - name: 注入 Android 配置（权限 / 显示名 / 图标）
         # 独立脚本，避免 heredoc 里的 ${...} 被 Actions 当表达式解析
         run: python3 .github/scripts/inject_android.py
 
       - name: 校验注入结果
         run: |
+          echo "=== 显示名 ==="
+          grep -o 'android:label="[^"]*"' android/app/src/main/AndroidManifest.xml
           echo "=== 权限 ==="
           grep -o 'android.permission.[A-Z_]*' android/app/src/main/AndroidManifest.xml | sort -u
           echo "=== cleartext ==="
           grep -o 'usesCleartextTraffic="[a-z]*"' android/app/src/main/AndroidManifest.xml
+          echo "=== 图标 ==="
+          ls android/app/src/main/res/ | grep mipmap
+          ls android/app/src/main/res/mipmap-xxxhdpi/ || true
 
       - name: 拉取依赖
         run: flutter pub get
 
-      - name: 编译 Debug APK
-        # --target-platform android-arm64：只打真机最常见架构，编得快包也小
-        # --dart-define 把分支名和构建号塞进 App，手机上就能查到「这个包是哪次编的」
+      # --target-platform android-arm64：只打真机最常见架构
+      #   不加 x86/x86_64 —— 手机不会有 x86，加了只是把包撑大几十 MB
+      # --build-number=${{ github.run_number }}：构建号单调递增，覆盖安装不用先卸载
+      # --dart-define 把分支名和构建号塞进 App，手机上就能查到「这个包是哪次编的」
+      - name: 编译 Release APK（小包，日常用）
+        run: |
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --build-name="$APP_VERSION" \
+            --build-number=${{ github.run_number }} \
+            --dart-define=APP_ID="$APP_PKG" \
+            --dart-define=APP_NAME="$APP_NAME" \
+            --dart-define=APP_VERSION="$APP_VERSION" \
+            --dart-define=BRANCH=${{ github.ref_name }} \
+            --dart-define=BUILD_TAG=${{ github.run_number }} \
+            --dart-define=LOG_IN_RELEASE=true
+
+      - name: 编译 Debug APK（大包，要看崩溃栈时用）
         run: |
           flutter build apk --debug \
             --target-platform android-arm64 \
+            --build-name="$APP_VERSION" \
+            --build-number=${{ github.run_number }} \
+            --dart-define=APP_ID="$APP_PKG" \
+            --dart-define=APP_NAME="$APP_NAME" \
+            --dart-define=APP_VERSION="$APP_VERSION" \
             --dart-define=BRANCH=${{ github.ref_name }} \
             --dart-define=BUILD_TAG=${{ github.run_number }}
 
-      - name: 上传 APK
+      - name: 检查产物
+        run: |
+          ls -lh build/app/outputs/flutter-apk/
+          echo "=== 包含的 CPU 架构（应该只有 arm64-v8a）==="
+          unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -E "lib/" | head -10
+
+      - name: 上传 Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: 调试基座-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
+
+      - name: 上传 Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: 调试基座-debug-apk

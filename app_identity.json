@@ -1,0 +1,15 @@
+{
+  "_说明": "整个 App 的名字/图标/包名只在这里改。云端编译会读这个文件，改完 push 就生效。用 python tools/set_app.py 改更省事。",
+  "name": "调试基座",
+  "package": "lhk_base",
+  "org": "com.lhk",
+  "version": "1.1.0",
+  "icon": {
+    "bg": "#1B6EF3",
+    "fg": "#FFFFFF",
+    "line1": "调试",
+    "line2": "基座",
+    "font": "",
+    "radius": 0.22
+  }
+}
