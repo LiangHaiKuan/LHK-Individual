@@ -94,7 +94,155 @@ def bold(s):   return c("1", s)
 
 def say(*parts) -> None:
     """打印一行。编不了的字符会被降级成可读形式，不会变成方框。"""
-    print(*[_console.safe(p) for p in parts], flush=True)
+    _FOLLOW.emit(" ".join(_console.safe(p) for p in parts))
+
+
+# ──────────────────────────── 滚动跟随 ────────────────────────────
+#
+# 要解决的问题
+# ------------
+# 日志一直在刷，你想往上翻看刚才那几行，结果一个刷新就把视图拽回底部，
+# 根本没法看。控制台（Windows 尤其）没办法"只写进缓冲区不动视口"，
+# 只要往屏幕上写新行，视口就跟着走。
+#
+# 办法
+# ----
+# 用一个"跟随开关"：
+#   · 跟着（默认）  → 新日志立刻打出来，视口跟着走，看最新
+#   · 停住          → 新日志只进队列，屏幕不动，你安心翻
+#
+# 怎么切换
+#   · 按 N（或空格）：暂停 / 恢复
+#   · 暂停时队列里攒了多少行，右下角会一直提示
+#   · 按 B：回到"跟着"，并把攒下的补出来
+#   · 按 Q：退出
+#
+# 为什么不用"检测你有没有往上滚"
+#   Windows 控制台不暴露滚动位置，靠按键是唯一可靠的办法。
+#   按一下 N 比"偷偷判断"清楚得多，你知道自己按了什么。
+
+
+class _Follower:
+    """控制台输出的跟随开关。线程安全。"""
+
+    def __init__(self) -> None:
+        self.follow = True
+        self._pending: list[str] = []
+        self._lock = threading.Lock()
+        self._hint_shown = False
+
+    def emit(self, line: str) -> None:
+        """打一行（或攒起来）。"""
+        with self._lock:
+            if self.follow:
+                self._write(line)
+            else:
+                self._pending.append(line)
+                if len(self._pending) > 20000:
+                    # 别让队列无限涨，只留最近的
+                    self._pending = self._pending[-10000:]
+
+    def pause(self) -> None:
+        with self._lock:
+            if not self.follow:
+                return
+            self.follow = False
+            self._hint_shown = False
+            self._write(yellow("⏸  已停住刷新 —— 你可以往上翻着看，屏幕不会动"))
+            self._write(dim("    按 N 恢复跟随（会把攒下的补出来）　按 Q 退出"))
+
+    def resume(self) -> None:
+        with self._lock:
+            if self.follow:
+                return
+            self.follow = True
+            n = len(self._pending)
+            self._write(
+                green("▶  恢复跟随") +
+                (dim("（补上攒下的 %d 行）" % n) if n else "")
+            )
+            if n:
+                self._write(dim("─" * 66))
+                for line in self._pending:
+                    self._write(line)
+                self._pending.clear()
+                self._write(dim("─" * 66))
+
+    def toggle(self) -> None:
+        if self.follow:
+            self.pause()
+        else:
+            self.resume()
+
+    def pending_count(self) -> int:
+        with self._lock:
+            return len(self._pending)
+
+    def _write(self, line: str) -> None:
+        print(line, flush=True)
+
+
+_FOLLOW = _Follower()
+
+
+def _keyboard_listener() -> None:
+    """后台读按键：N 切换跟随，Q 退出。只在真控制台下启用。"""
+    if not sys.stdin or not sys.stdin.isatty():
+        return
+
+    def loop() -> None:
+        try:
+            # Windows 上用 msvcrt 逐键读，不占回车
+            if os.name == "nt":
+                import msvcrt
+                while True:
+                    ch = msvcrt.getwch()
+                    k = ch.lower() if isinstance(ch, str) else ""
+                    if k in ("n", " "):
+                        _FOLLOW.toggle()
+                    elif k == "q":
+                        print()
+                        say(dim("收到 Q，退出。"))
+                        os._exit(0)
+            else:
+                import termios
+                import tty
+                fd = sys.stdin.fileno()
+                old = termios.tcgetattr(fd)
+                try:
+                    tty.setcbreak(fd)
+                    while True:
+                        ch = sys.stdin.read(1)
+                        if ch.lower() in ("n", " "):
+                            _FOLLOW.toggle()
+                        elif ch.lower() == "q":
+                            print()
+                            os.kill(os.getpid(), 2)
+                finally:
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        except Exception:
+            # 读键失败不影响收日志，安静退化成"一直跟随"
+            pass
+
+    threading.Thread(target=loop, daemon=True, name="keys").start()
+
+
+def _status_ticker() -> None:
+    """停住时，每秒更新一下"攒了多少行"。"""
+
+    def loop() -> None:
+        while True:
+            time.sleep(1.0)
+            n = _FOLLOW.pending_count()
+            if n and not _FOLLOW.follow:
+                # 用 \r 在最后一行原地刷新，不产生新的滚动
+                print(
+                    "\r  " + yellow("⏸ 已停住") + dim("　攒了 %d 行，按 N 补出来" % n)
+                    + " " * 8,
+                    end="", flush=True,
+                )
+
+    threading.Thread(target=loop, daemon=True, name="status").start()
 
 
 # ──────────────────────────── 落盘 ────────────────────────────
@@ -456,7 +604,12 @@ def main() -> int:
     writer.header([f"# 接收器启动 {time.strftime('%Y-%m-%d %H:%M:%S')}"])
 
     say(bold("手机日志接收器"), dim(f"保存到 {out_dir}"))
-    say(dim("AI 直接读 tools/logs/latest.log    Ctrl+C 退出"))
+    say(dim("AI 直接读 tools/logs/latest.log"))
+    say(dim("按 N 停住/恢复刷新（往上翻着看时用）　按 Q 退出　Ctrl+C 也行"))
+
+    # 键盘监听 + 停住时的进度提示
+    _keyboard_listener()
+    _status_ticker()
 
     # 1) 直接指定 IP
     target = None
