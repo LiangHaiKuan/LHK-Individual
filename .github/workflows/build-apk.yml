@@ -116,7 +116,27 @@ jobs:
           python3 -m pip install --quiet pillow
 
       - name: 读取应用身份（名字 / 包名 / 版本）
-        run: python3 .github/scripts/read_identity.py
+        run: |
+          python3 .github/scripts/read_identity.py
+          echo "--- 回读 GITHUB_ENV，确认没有多余字符 ---"
+          cat "$GITHUB_ENV" | od -c | head -20
+
+      - name: 确认变量已生效（早期发现问题）
+        run: |
+          echo "APP_NAME    = [$APP_NAME]"
+          echo "APP_PKG     = [$APP_PKG]"
+          echo "APP_ORG     = [$APP_ORG]"
+          echo "APP_VERSION = [$APP_VERSION]"
+          # 长度检查：中文名字在 UTF-8 下是多字节，但至少不能是 0
+          if [ -z "$APP_NAME" ]; then
+            echo "::error::APP_NAME 是空的，后面的产物名字会出错"
+            exit 1
+          fi
+          if [ -z "$APP_VERSION" ]; then
+            echo "::error::APP_VERSION 是空的"
+            exit 1
+          fi
+          echo "变量检查通过"
 
       # 仓库里不存 android/ 目录，每次现场生成，避免 Flutter 升级后本地工程过期
       - name: 生成安卓工程
