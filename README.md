@@ -48,22 +48,43 @@ Package com.lhk.rx_receiver signatures do not match previously installed version
 
 ### 方案 A：固定签名证书（一劳永逸）
 
-```bash
-# 1) 到仓库 Actions 页面，左边选「生成签名证书（跑一次就行）」→ Run workflow
-# 2) 跑完在 Artifacts 下载 signing-key，里面有 release.jks + README.txt
-# 3) 按 README.txt 把 4 个值贴进仓库 Secrets：
-#       Settings → Secrets and variables → Actions → New repository secret
-#         KEYSTORE_BASE64    = keystore.b64 的全部内容
-#         KEYSTORE_PASSWORD  = lhk123456
-#         KEY_ALIAS          = lhk
-#         KEY_PASSWORD       = lhk123456
-# 4) 再 push 一次，workflow 会自动检测到 Secrets 并用固定证书签名
+**证书已经在本机生成好了**，直接拿来用：
+
+```
+build/keys/release.jks              证书本体（PKCS12，RSA 2048，有效期到 2056）
+build/keys/KEYSTORE_BASE64.txt      已转好的单行 base64，直接全选复制
 ```
 
-配好之后：**签名永远不变，直接覆盖安装，永远不用卸载。**
+只需做一步 —— 把 4 个值填进仓库：
 
-> ⚠ `release.jks` 等于你家钥匙：不要提交进 Git（已被 `.gitignore` 排除），
-> 不要发群里。云端用的就是 Secrets 里那一份。
+```
+仓库 → Settings → Secrets and variables → Actions → New repository secret
+
+  KEYSTORE_BASE64    = build/keys/KEYSTORE_BASE64.txt 的全部内容（单行）
+  KEYSTORE_PASSWORD  = lhk123456
+  KEY_ALIAS          = lhk
+  KEY_PASSWORD       = lhk123456
+```
+
+填完再 push 一次（或点一次 Run workflow），workflow 自动检测到 Secrets
+就会改用固定证书签名。**之后签名永远不变，直接覆盖安装，永远不用卸载。**
+
+如果哪天想换一张新证书（比如怀疑泄露了）：
+
+```bash
+rm -f build/keys/release.jks
+PYTHONPATH=E:/tools/pylib python tools/make_keystore.py --out build/keys
+# 然后把新的 base64 再填一次 Secrets
+```
+
+> 换证书的代价：手机上必须卸载重装一次（签名变了）。
+> 所以**不要在没必要时换**。
+
+不需要本机 JDK：优先用 keytool，没有就退到 Python 的 cryptography 生成 PKCS#12，
+两者 Gradle 都认。也可以完全在云端生成（`生成签名证书` 工作流）。
+
+> ⚠ `release.jks` 等于你家钥匙：不要提交进 Git（已被 `.gitignore` 排除
+> `build/` 和 `*.jks`），不要发群里、不要截图。云端用的就是 Secrets 里那一份。
 
 ### 方案 B：不配 Secrets（默认，也够用）
 
