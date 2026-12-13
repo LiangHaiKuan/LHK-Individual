@@ -103,10 +103,12 @@ class _LogPageState extends State<LogPage> {
 
   Color _levelColor(ThemeData t, LogLevel l) {
     return switch (l) {
+      LogLevel.verbose => t.colorScheme.outlineVariant,
       LogLevel.debug => t.colorScheme.outline,
       LogLevel.info => t.colorScheme.primary,
       LogLevel.warn => const Color(0xFFB26A00),
       LogLevel.error => t.colorScheme.error,
+      LogLevel.fatal => const Color(0xFFB3261E),
     };
   }
 
@@ -231,10 +233,12 @@ class _LogPageState extends State<LogPage> {
                 scrollDirection: Axis.horizontal,
                 children: <Widget>[
                   _chip('全部', null),
+                  _chip('V', LogLevel.verbose),
                   _chip('D', LogLevel.debug),
                   _chip('I', LogLevel.info),
                   _chip('W', LogLevel.warn),
                   _chip('E', LogLevel.error),
+                  _chip('F', LogLevel.fatal),
                 ],
               ),
             ),

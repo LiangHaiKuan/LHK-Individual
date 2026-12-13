@@ -246,29 +246,49 @@ _FOLLOW = _Follower()
 
 
 def _keyboard_listener() -> None:
-    """后台读按键：N 切换跟随，Q 退出。只在真控制台下启用。"""
+    """后台读按键。只在真控制台下启用。
+
+    按键：
+        N / 空格   停住 / 恢复刷新
+        B          回底部（恢复跟随，把攒下的补出来）
+        C          清屏
+        /          搜索（输入关键词回车，只显示匹配的行）
+        Esc        清除搜索
+        Q          退出
+    """
     if not sys.stdin or not sys.stdin.isatty():
         return
 
+    def handle(k: str) -> None:
+        if k in ("n", " "):
+            _FOLLOW.toggle()
+        elif k == "b":
+            _FOLLOW.resume()
+        elif k == "c":
+            _FOLLOW.clear_screen()
+        elif k == "/":
+            _prompt_search()
+        elif k in ("\x1b", "s"):     # Esc 或 s：清掉搜索过滤
+            _set_search("")
+        elif k == "q":
+            print()
+            _FOLLOW._write(dim("收到 Q，退出。"))
+            os._exit(0)
+
     def loop() -> None:
         try:
-            # Windows 上用 msvcrt 逐键读，不占回车
             if os.name == "nt":
+                # Windows：msvcrt 逐键读，不占回车
                 import msvcrt
                 while True:
                     ch = msvcrt.getwch()
-                    k = ch.lower() if isinstance(ch, str) else ""
-                    if k in ("n", " "):
-                        _FOLLOW.toggle()
-                    elif k == "b":
-                        _FOLLOW.resume()
-                    elif k == "c":
-                        _FOLLOW.clear_screen()
-                    elif k == "q":
-                        print()
-                        _FOLLOW._write(dim("收到 Q，退出。"))
-                        os._exit(0)
+                    if ch == "\x00" or ch == "\xe0":
+                        # 功能键/方向键，吞掉后半个字节
+                        msvcrt.getwch()
+                        continue
+                    handle(ch.lower() if len(ch) == 1 else ch)
             else:
+                # Linux / macOS
                 import termios
                 import tty
                 fd = sys.stdin.fileno()
@@ -276,17 +296,7 @@ def _keyboard_listener() -> None:
                 try:
                     tty.setcbreak(fd)
                     while True:
-                        ch = sys.stdin.read(1)
-                        k = ch.lower()
-                        if k in ("n", " "):
-                            _FOLLOW.toggle()
-                        elif k == "b":
-                            _FOLLOW.resume()
-                        elif k == "c":
-                            _FOLLOW.clear_screen()
-                        elif k == "q":
-                            print()
-                            os.kill(os.getpid(), 2)
+                        handle(sys.stdin.read(1).lower())
                 finally:
                     termios.tcsetattr(fd, termios.TCSADRAIN, old)
         except Exception:
@@ -294,6 +304,62 @@ def _keyboard_listener() -> None:
             pass
 
     threading.Thread(target=loop, daemon=True, name="keys").start()
+
+
+# ──────────────────────── 搜索 ────────────────────────
+#
+# 为什么要有：以前只能在里面翻眼睛找，几百行下去就找不着了。
+# 现在按 / 输入关键词，屏幕只留匹配的行（用 --grep 也行，但那个要重启）。
+#
+# 和 --grep 的区别：--grep 是启动时定的，不能改；/ 是运行中随时能改。
+
+_SEARCH = ""
+
+
+def _set_search(kw: str) -> None:
+    global _SEARCH
+    _SEARCH = kw
+    if kw:
+        _FOLLOW._write(
+            green("🔍 正在筛选：") + bold(kw) +
+            dim("　（按 Esc 或 S 清除）")
+        )
+        _FOLLOW._write(
+            dim("　　注意：只影响屏幕显示，文件里一直是完整日志")
+        )
+    else:
+        _FOLLOW._write(dim("已清除搜索，恢复显示全部"))
+
+
+def _prompt_search() -> None:
+    """提示输入搜索词。输入期间暂停日志刷新，免得打岔。"""
+    was_following = _FOLLOW.follow
+    if was_following:
+        _FOLLOW.pause()
+
+    _FOLLOW._write(yellow("🔍 搜索（回车确认，直接回车=清除）："))
+    try:
+        kw = input("  关键词 > ").strip()
+    except (EOFError, KeyboardInterrupt):
+        kw = ""
+
+    _set_search(kw)
+
+    if was_following:
+        _FOLLOW.resume()
+
+
+def _matches(line: str) -> bool:
+    """当前行是否符合搜索/--grep 条件。"""
+    if _SEARCH:
+        try:
+            if not re.search(_SEARCH, line, re.I):
+                return False
+        except re.error:
+            # 用户输入的不是合法正则，退回纯文本包含
+            if _SEARCH.lower() not in line.lower():
+                return False
+    return True
 
 
 def _status_ticker() -> None:
@@ -341,6 +407,11 @@ def print_help(out_dir: str) -> None:
     print("   " + bold("B") + "      回到底部（等同按 N 恢复）")
     print()
     print("   " + bold("C") + "      清屏（屏幕清空，文件不受影响）")
+    print()
+    print("   " + bold("/") + "      搜索关键词（回车确认，只显示匹配的行）")
+    print("           " + dim("运行中随时能改；不影响文件，文件里一直是完整的"))
+    print()
+    print("   " + bold("Esc") + "    清除搜索（也可以按 S）")
     print()
     print("   " + bold("Q") + "      退出（也可以 Ctrl+C）")
     print()
@@ -590,6 +661,10 @@ class Receiver:
                 return
 
         if self.args.grep and not re.search(self.args.grep, line, re.I):
+            return
+
+        # 运行中按 / 输入的搜索词（不影响文件，只影响屏幕）
+        if not _matches(line):
             return
 
         m = LINE_RE.match(line)
