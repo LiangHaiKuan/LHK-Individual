@@ -26,11 +26,16 @@ def main():
     if not env_file:
         print('不在 Actions 环境里，只打印结果')
     else:
-        with io.open(env_file, 'a', encoding='utf-8') as f:
+        # 关键：newline='' 防止 Windows 上写成 CRLF。
+        # GitHub Actions 按 \n 拆行，行尾多一个 \r 会被当成值的一部分，
+        # 后面 shell 里用这个变量就会出现各种诡异结果（文件名丢前
+        # 缀、判断为空等）。这个坑踩过，别改成 newline='\n' 以外的东西。
+        with io.open(env_file, 'a', encoding='utf-8', newline='') as f:
             f.write('APP_NAME=%s\n' % cfg['name'])
             f.write('APP_PKG=%s\n' % cfg['package'])
             f.write('APP_ORG=%s\n' % cfg['org'])
             f.write('APP_VERSION=%s\n' % version)
+            f.write('APP_ID=%s.%s\n' % (cfg['org'], cfg['package']))
 
     print('APP_NAME    =', cfg['name'])
     print('APP_ID      =', cfg['org'] + '.' + cfg['package'])
