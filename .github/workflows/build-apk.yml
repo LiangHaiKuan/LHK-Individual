@@ -181,6 +181,49 @@ jobs:
         run: flutter pub get
 
       # ────────────────────────────────────────────────
+      # 把插件自己的 compileSdk 抬到 36
+      #
+      # 为什么要这一步：file_picker 依赖的
+      # flutter_plugin_android_lifecycle 在 AAR 元数据里硬性要求
+      # "依赖我的模块必须 compileSdk >= 36"，而插件自己写的是 34，
+      # Gradle 直接报 checkReleaseAarMetadata 失败。
+      #
+      # 在根 build.gradle 里用 subprojects 覆盖是不可靠的
+      # （afterEvaluate 时机太晚，AAR 检查已经发生）。
+      # 所以直接改插件源码里的 build.gradle —— 粗暴但确定有效。
+      #
+      # 只改 flutter 插件（路径里带 /android/build.gradle），
+      # 不碰其他依赖。
+      # ────────────────────────────────────────────────
+      - name: 抬高插件 compileSdk（修 AAR 元数据校验）
+        run: |
+          set -e
+          PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}"
+          echo "PUB_CACHE=$PUB_CACHE"
+          CHANGED=0
+          # 遍历所有已下载插件的 android/build.gradle
+          while IFS= read -r gf; do
+            [ -z "$gf" ] && continue
+            if grep -qE 'compileSdk(Version)?[ =]' "$gf"; then
+              cp "$gf" "$gf.bak"
+              # 覆盖各种写法
+              sed -i -E \
+                -e 's/compileSdkVersion[[:space:]]+[0-9]+/compileSdkVersion 36/g' \
+                -e 's/compileSdkVersion[[:space:]]+flutter\.compileSdkVersion/compileSdkVersion 36/g' \
+                -e 's/compileSdk[[:space:]]*=[[:space:]]*[0-9]+/compileSdk = 36/g' \
+                -e 's/compileSdk[[:space:]]*=[[:space:]]*flutter\.compileSdkVersion/compileSdk = 36/g' \
+                "$gf"
+              if ! diff -q "$gf.bak" "$gf" > /dev/null; then
+                CHANGED=$((CHANGED+1))
+                echo "  改了: $gf"
+              fi
+              rm -f "$gf.bak"
+            fi
+          done < <(find "$PUB_CACHE" -path '*/android/build.gradle' -type f 2>/dev/null)
+
+          echo "共修改 $CHANGED 个插件的 compileSdk"
+
+      # ────────────────────────────────────────────────
       # 正式编译。--target-platform 只给 android-arm64：
       #   · 手机没有 x86，加 x86 只是把包撑大几十 MB
       #   · 不加 armeabi-v7a，因为调试机都是 arm64 的新手机

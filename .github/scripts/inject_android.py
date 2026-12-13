@@ -98,6 +98,47 @@ def main():
 
     write(MANIFEST, s)
 
+    # ── 3.2 抬高 compileSdk ──
+    #
+    # 为什么要动这个
+    # -------------
+    # 新插件会要求更高的 compileSdk。典型报错：
+    #
+    #   Dependency ':flutter_plugin_android_lifecycle' requires libraries
+    #   and applications that depend on it to compile against version 36
+    #   or later of the Android APIs.
+    #   :file_picker is currently compiled against android-34.
+    #
+    # `flutter create` 生成的默认值是 flutter.compileSdkVersion（当前 34），
+    # 装上 file_picker 就炸了。
+    #
+    # compileSdk 只影响"编译时能调用哪些新 API"，
+    # 不影响能装到哪些手机（那是 minSdk 管的），所以抬上去没有副作用。
+    # targetSdk 不动 —— 那个才会改变用户手机上的实际行为。
+    want_sdk = '36'
+    for gf in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
+        if not os.path.isfile(gf):
+            continue
+        g = read(gf)
+        before = g
+        for old, new in (
+            ('compileSdk = flutter.compileSdkVersion', 'compileSdk = %s' % want_sdk),
+            ('compileSdkVersion flutter.compileSdkVersion',
+             'compileSdkVersion %s' % want_sdk),
+            ('compileSdk = 34', 'compileSdk = %s' % want_sdk),
+            ('compileSdkVersion 34', 'compileSdkVersion %s' % want_sdk),
+            ('compileSdk = 35', 'compileSdk = %s' % want_sdk),
+            ('compileSdkVersion 35', 'compileSdkVersion %s' % want_sdk),
+        ):
+            g = g.replace(old, new)
+        if g != before:
+            write(gf, g)
+            log('已把 compileSdk 抬到 %s（%s）' % (want_sdk, gf))
+
+    # 插件的 compileSdk 由 workflow 里的「抬高插件 compileSdk」一步处理
+    # （直接改插件源码的 build.gradle，比在这里用 Gradle 反射可靠）。
+    # 这里只负责 app 自己的 compileSdk。
+
     # ── 4. 图标 ──
     if not os.path.isdir(ICON_SRC):
         log('没有 %s（跳过图标，先用 Flutter 默认图标）' % ICON_SRC)
