@@ -3,7 +3,8 @@ name: Build APK
 # 推到 main 就自动编译；也可以在 Actions 页面点 "Run workflow" 手动跑。
 # 用 GitHub 的免费 Ubuntu 机器，本机不用装 Flutter / Android SDK。
 #
-# 产物只有**一个**：调试基座-release-apk
+# 产物只有**一个**：`<asset_slug>-release-apk`
+# （asset_slug 在 app_identity.json 里配，当前是 sleep-guide）
 #
 # 为什么只出一个包、只打一个架构
 # ------------------------------
@@ -245,7 +246,15 @@ jobs:
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
-          name: 调试基座-release-apk
+          # 名字用 ASCII slug，不用中文 APP_NAME。
+          #
+          # 这个 artifact 名就是下载时压缩包的名字。
+          # 以前硬编码成「调试基座-release-apk」，改名之后没跟着变，
+          # 一直是个历史遗留 —— 现在跟 app_identity.json 的 asset_slug 走。
+          #
+          # 为什么不用中文 APP_NAME：GitHub 处理非 ASCII 的 artifact
+          # 名会出问题（之前 Release 附件就被削成 "-1.2.2.apk"）。
+          name: ${{ env.APP_ASSET_SLUG || 'app' }}-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 90
 
@@ -253,7 +262,7 @@ jobs:
         if: ${{ inputs.universal == true }}
         uses: actions/upload-artifact@v4
         with:
-          name: 调试基座-release-universal-apk
+          name: ${{ env.APP_ASSET_SLUG || 'app' }}-release-universal-apk
           path: build/app/outputs/flutter-apk/universal.apk
           retention-days: 90
 

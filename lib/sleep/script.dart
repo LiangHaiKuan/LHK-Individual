@@ -196,6 +196,46 @@ class RandomConfig {
   final List<String> reminders;
 }
 
+/// 呼吸训练：吸气 → 呼气，循环引导。
+///
+/// 用户原话："引导我训练呼吸，什么呼气吸气，呼气吸气。
+/// 呼气隔多少秒？假设吸气两秒，呼气两秒，这个两秒钟可以改，
+/// 可以改成吸气一秒、呼气两秒，或者随机都可以。一秒两秒三秒，
+/// 再久了就憋不住了。"
+///
+/// 所以：
+///   · 吸气和呼气各 1~3 秒，可分别设，也可随机
+///   · 可选屏息（吸气后停一下）—— 用户说"再久了就憋不住"，
+///     所以屏息上限只给 1~2 秒，默认关
+///   · **没有句后停顿的概念**，因为呼吸本身就是节奏，
+///     再加停顿会打乱呼吸节律
+class BreathConfig {
+  const BreathConfig({
+    this.inhale = const NumOption.fixed(2),
+    this.exhale = const NumOption.fixed(2),
+    this.holdAfterInhale = const NumOption.fixed(0),
+    this.holdAfterExhale = const NumOption.fixed(0),
+    this.minutes = 1,
+  });
+
+  /// 吸气时长（秒）。随机时 1~3。
+  final NumOption inhale;
+
+  /// 呼气时长（秒）。随机时 1~3。
+  final NumOption exhale;
+
+  /// 吸满后屏息（秒）。0 = 不屏息。随机时 1~2。
+  ///
+  /// 上限只到 2 秒：用户明确说"再久了就憋不住了"，
+  /// 助眠场景让人憋气反而会紧张。
+  final NumOption holdAfterInhale;
+
+  /// 呼完后空一拍（秒）。0 = 不停。随机时 1~2。
+  final NumOption holdAfterExhale;
+
+  final int minutes;
+}
+
 // ────────────────────────────────────────────────────────────
 // 中文数字
 // ────────────────────────────────────────────────────────────
@@ -573,6 +613,109 @@ class ScriptBuilder {
         '提醒': remindEvery == 0 ? '关' : '每 $remindEvery 句',
       },
     );
+  }
+
+  // ── 呼吸训练 ──
+
+  /// 吸气 → 呼气，循环引导。
+  ///
+  /// 和前三个模式有个本质区别：**不用"停顿"参数**。
+  ///
+  /// 因为呼吸本身就是节奏。数数/身体/随机数字靠"念一句 + 停 4 秒"
+  /// 制造空隙，但呼吸训练里，吸气那段时间就是"该吸气"，
+  /// 中间再插静音会把节律打碎，人反而乱了。
+  ///
+  /// 关键是怎么算"念完'吸气'之后还要静多久"：
+  ///
+  ///   用户设的"吸气 2 秒"指的是**整个吸气动作**持续 2 秒，
+  ///   不是"念完'吸气'两个字再停 2 秒"（那样一轮就变 2.6 秒了）。
+  ///
+  ///   所以 gapAfter = 吸气秒数 - 这两个字的发音时长。
+  ///   "吸气"两个字念出来大约 0.6 秒（实测中文 TTS 一般语速），
+  ///   减完至少留 0 —— 设成 1 秒时基本等于"念完立刻换呼气"。
+  ///
+  /// 屏息是可选的两处（吸满后 / 呼完后），用额外静音实现：
+  /// 那段时间本来就不说话，只是保持。
+  ScriptResult breath(BreathConfig cfg) {
+    final int minutes = cfg.minutes.clamp(1, 170);
+    final int totalMs = minutes * 60 * 1000;
+
+    final List<ScriptLine> out = <ScriptLine>[];
+    int accumulated = 0;
+
+    // side 用 center：呼吸引导不需要左右方向感，
+    // 两边一样响，人更容易放松。
+    const Side s = Side.center;
+
+    // "吸气"/"呼气"两个字的实际发音时长估计（秒）。
+    const double wordSec = 0.6;
+
+    while (accumulated < totalMs) {
+      // 每一轮都重新掷（随机模式下每口呼吸长度不同，更自然）
+      final int inhaleSec = cfg.inhale.resolve(_rnd, 1, 3);
+      final int exhaleSec = cfg.exhale.resolve(_rnd, 1, 3);
+      final int holdIn = cfg.holdAfterInhale.isOff
+          ? 0
+          : cfg.holdAfterInhale.resolve(_rnd, 1, 2);
+      final int holdOut = cfg.holdAfterExhale.isOff
+          ? 0
+          : cfg.holdAfterExhale.resolve(_rnd, 1, 2);
+
+      // 吸气：念完"吸气"→ 静到吸气动作结束 → 再加屏息
+      final int inSilenceMs = _silenceMs(inhaleSec, wordSec) + holdIn * 1000;
+      out.add(ScriptLine(
+        text: '吸气',
+        side: s,
+        gapAfter: Duration(milliseconds: inSilenceMs),
+      ));
+      accumulated += inhaleSec * 1000 + holdIn * 1000;
+      if (accumulated >= totalMs) break;
+
+      // 呼气：同理
+      final int outSilenceMs = _silenceMs(exhaleSec, wordSec) + holdOut * 1000;
+      out.add(ScriptLine(
+        text: '呼气',
+        side: s,
+        gapAfter: Duration(milliseconds: outSilenceMs),
+      ));
+      accumulated += exhaleSec * 1000 + holdOut * 1000;
+    }
+
+    final String inText =
+        cfg.inhale.isRandom ? '随机' : '${cfg.inhale.value}秒';
+    final String outText =
+        cfg.exhale.isRandom ? '随机' : '${cfg.exhale.value}秒';
+
+    return ScriptResult(
+      lines: out,
+      params: <String, String>{
+        '吸气': inText,
+        '呼气': outText,
+        '屏息': cfg.holdAfterInhale.isOff && cfg.holdAfterExhale.isOff
+            ? '关'
+            : '开',
+        '时长': '$minutes 分钟',
+      },
+    );
+  }
+
+  /// 念完一个词之后该静多久（**毫秒**），让整个动作刚好占满 [totalSec] 秒。
+  ///
+  /// 必须用毫秒，不能先算成整数秒。
+  ///
+  /// 踩过的坑：原来写成
+  ///   `(totalSec - wordSec).round()`  ← 单位是"秒"，还四舍五入
+  /// 吸气 2 秒会算成 `2 - 0.6 = 1.4 → round → 1` 秒，
+  /// 于是每一轮实际只有 `0.6 + 1 = 1.6` 秒，**每轮少 0.4 秒**。
+  /// 听感上就是节奏偏快、越走越急 —— 助眠场景里这是致命的。
+  ///
+  /// 现在按毫秒算，2 秒吸气 = 念 0.6 + 静 1.4 = 2.0 秒，分毫不差。
+  static int _silenceMs(int totalSec, double wordSec) {
+    final int totalMs = totalSec * 1000;
+    final int wordMs = (wordSec * 1000).round();
+    final int s = totalMs - wordMs;
+    if (s <= 0) return 0; // 设 1 秒时基本就是念完立刻换
+    return s;
   }
 
   /// 算出下一个数。大部分时候小步走，偶尔跳。

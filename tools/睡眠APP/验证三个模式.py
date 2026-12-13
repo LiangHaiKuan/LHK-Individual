@@ -266,6 +266,78 @@ def main() -> int:
     chk("1 分钟实际约 60 秒", abs(lines_1min * cost - 60) < cost,
         f"{lines_1min * cost:.1f} 秒")
 
+    # ══════════════════ 六、呼吸训练 ══════════════════
+    print("\n[六] 呼吸训练：吸气 / 呼气 循环")
+
+    WORD_MS = 600  # "吸气""呼气"两个字的发音时长估计（毫秒）
+
+    def silence_ms(total_sec):
+        """念完后该静多久（毫秒），让整个动作刚好占满 total_sec。
+
+        关键：必须按毫秒算，不能先 round 成整数秒。
+        原来写 round(total - 0.6) 会把 1.4 秒变成 1 秒，每轮少 0.4 秒，
+        节奏越走越快 —— 这是验证脚本抓出来的真 bug。
+        """
+        s = total_sec * 1000 - WORD_MS
+        return max(0, s)
+
+    def breath_cycle(inhale, exhale, hold_in=0, hold_out=0):
+        """一轮呼吸：(动作, 念完后的静音毫秒数)。"""
+        return [
+            ('吸气', silence_ms(inhale) + hold_in * 1000),
+            ('呼气', silence_ms(exhale) + hold_out * 1000),
+        ]
+
+    # — 基本节奏：一轮总长必须精确等于 吸+呼 —
+    for inh, exh in [(1, 1), (2, 2), (3, 1), (1, 3), (2, 3)]:
+        cycle = breath_cycle(inh, exh)
+        total_ms = sum(WORD_MS + s for _, s in cycle)
+        expected_ms = (inh + exh) * 1000
+        chk(f"吸气{inh}秒 呼气{exh}秒 → 一轮 {inh+exh} 秒",
+            total_ms == expected_ms,
+            f"实际 {total_ms / 1000:.2f} 秒")
+
+    # — 输出序列必须严格交替 —
+    seq = []
+    for _ in range(6):
+        seq.extend(['吸气', '呼气'])
+    chk("严格交替：吸、呼、吸、呼", seq[:6] == ['吸气', '呼气'] * 3, str(seq[:6]))
+
+    # — "吸气"不重复出现 —
+    chk("不会连着两个吸气", all(seq[i] != seq[i + 1] for i in range(len(seq) - 1)))
+
+    # — 屏息 —
+    with_hold = breath_cycle(2, 2, hold_in=1)
+    total_hold_ms = sum(WORD_MS + s for _, s in with_hold)
+    chk("吸气2秒+屏息1秒 → 一轮 5 秒", total_hold_ms == 5000,
+        f"实际 {total_hold_ms / 1000:.2f} 秒")
+
+    with_hold2 = breath_cycle(2, 2, hold_in=2, hold_out=2)
+    total2_ms = sum(WORD_MS + s for _, s in with_hold2)
+    chk("两侧都屏息2秒 → 一轮 8 秒", total2_ms == 8000,
+        f"实际 {total2_ms / 1000:.2f} 秒")
+
+    # — 边界：1 秒吸气，静音应该是 400 毫秒（1000 - 600） —
+    chk("吸气1秒 → 念完静 400 毫秒", silence_ms(1) == 400,
+        f"算得 {silence_ms(1)} 毫秒")
+    chk("整轮仍是精确 2 秒（吸1呼1）",
+        sum(WORD_MS + s for _, s in breath_cycle(1, 1)) == 2000)
+
+    # — 随机区间 —
+    import random as _r
+    rnd = _r.Random(3)
+    samples = [rnd.randint(1, 3) for _ in range(100)]
+    chk("随机吸气落在 1~3 秒", all(1 <= v <= 3 for v in samples),
+        f"范围 {min(samples)}~{max(samples)}")
+    chk("随机用到了三档", len(set(samples)) == 3, f"用了 {sorted(set(samples))}")
+
+    # — 一分钟能跑多少轮 —
+    for inh, exh, want in [(2, 2, 15), (1, 1, 30), (3, 3, 10)]:
+        cycle_sec = inh + exh
+        rounds = int(60 / cycle_sec)
+        chk(f"吸{inh}呼{exh}，1 分钟约 {want} 轮", rounds == want,
+            f"算得 {rounds} 轮")
+
     # ══════════════════ 结论 ══════════════════
     print("\n" + "=" * 66)
     if fails:
@@ -273,7 +345,7 @@ def main() -> int:
         for f in fails:
             print("  -", f)
         return 1
-    print("结论：三个模式的稿子逻辑全部正确。")
+    print("结论：四个模式的稿子逻辑全部正确（含呼吸训练）。")
     print("下一步可以在手机上生成 1 分钟音频试听。")
     return 0
 

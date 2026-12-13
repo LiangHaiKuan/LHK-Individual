@@ -60,6 +60,14 @@ void main() {
       await AudioLibrary.instance.load();
       await SleepPlayer.instance.init();
 
+      // 把已保存的音频交给播放器。
+      //
+      // **这一步之前漏了**，导致"一退出 APP 播放列表就空了"：
+      // 音频库确实从 index.json 读回了记录，但播放器队列是内存里的，
+      // 从没被灌过数据 —— 所以看起来像"缓存被清了"，
+      // 其实文件一直都在，只是播放器不知道。
+      SleepPlayer.instance.setQueue(AudioLibrary.instance.tracks);
+
       runApp(const BaseApp());
     },
     (Object error, StackTrace stack) {

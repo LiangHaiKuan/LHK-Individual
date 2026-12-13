@@ -168,6 +168,7 @@ class _PlayerPageState extends State<PlayerPage> {
         'count' => Icons.filter_list_rounded,
         'body' => Icons.self_improvement_rounded,
         'random' => Icons.casino_outlined,
+        'breath' => Icons.air_rounded,
         _ => Icons.graphic_eq_rounded,
       };
 
@@ -488,6 +489,13 @@ class QueuePage extends StatefulWidget {
 class _QueuePageState extends State<QueuePage> {
   final SleepPlayer _p = SleepPlayer.instance;
 
+  /// 多选模式下选中的 id。空集合 = 普通模式。
+  ///
+  /// 用 id 而不是下标：删掉几条之后下标全变了，
+  /// 存下标会把"选中的"和"实际删掉的"错开。
+  final Set<String> _selected = <String>{};
+  bool _selecting = false;
+
   @override
   void initState() {
     super.initState();
@@ -504,6 +512,13 @@ class _QueuePageState extends State<QueuePage> {
     if (mounted) setState(() {});
   }
 
+  void _exitSelecting() {
+    setState(() {
+      _selecting = false;
+      _selected.clear();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final List<AudioTrack> list = _p.queue;
@@ -514,8 +529,16 @@ class _QueuePageState extends State<QueuePage> {
         backgroundColor: SleepTheme.bg,
         elevation: 0,
         iconTheme: const IconThemeData(color: SleepTheme.accentBright),
+        leading: _selecting
+            ? IconButton(
+                icon: const Icon(Icons.close_rounded),
+                onPressed: _exitSelecting,
+              )
+            : null,
         title: Text(
-          '播放列表（${list.length}）',
+          _selecting
+              ? '已选 ${_selected.length} 段'
+              : '播放列表（${list.length}）',
           style: const TextStyle(
             color: SleepTheme.text,
             fontSize: 16,
@@ -524,11 +547,39 @@ class _QueuePageState extends State<QueuePage> {
           ),
         ),
         actions: <Widget>[
-          if (list.isNotEmpty)
+          if (list.isNotEmpty && !_selecting)
+            IconButton(
+              tooltip: '多选',
+              icon: const Icon(Icons.checklist_rounded, size: 21),
+              onPressed: () => setState(() => _selecting = true),
+            ),
+          if (list.isNotEmpty && !_selecting)
             IconButton(
               tooltip: '清空',
               icon: const Icon(Icons.delete_outline_rounded, size: 21),
               onPressed: _confirmClear,
+            ),
+          if (_selecting && list.isNotEmpty)
+            TextButton(
+              // 全选 / 取消全选
+              onPressed: () {
+                setState(() {
+                  if (_selected.length == list.length) {
+                    _selected.clear();
+                  } else {
+                    _selected
+                      ..clear()
+                      ..addAll(list.map((AudioTrack t) => t.id));
+                  }
+                });
+              },
+              child: Text(
+                _selected.length == list.length ? '取消全选' : '全选',
+                style: const TextStyle(
+                  color: SleepTheme.accentBright,
+                  fontSize: 13,
+                ),
+              ),
             ),
         ],
       ),
@@ -539,88 +590,251 @@ class _QueuePageState extends State<QueuePage> {
                 style: TextStyle(color: SleepTheme.textDim, fontSize: 13),
               ),
             )
-          : ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              itemCount: list.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (BuildContext ctx, int i) {
-                final AudioTrack t = list[i];
-                final bool on = i == _p.index;
-                return Material(
-                  color: on ? SleepTheme.selected : SleepTheme.surface,
-                  borderRadius: BorderRadius.circular(10),
-                  child: InkWell(
-                    onTap: () async {
-                      await _p.playAt(i);
-                      if (context.mounted) Navigator.of(context).pop();
-                    },
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 12),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: on
-                              ? SleepTheme.accentBright
-                              : SleepTheme.cardBorder,
-                          width: on ? 1.4 : 1.0,
-                        ),
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          Icon(
-                            on && _p.playing
-                                ? Icons.graphic_eq_rounded
-                                : Icons.music_note_rounded,
-                            size: 18,
-                            color: on
-                                ? SleepTheme.accentBright
-                                : SleepTheme.dim,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  '${t.modeName} · ${t.durationText}',
-                                  style: TextStyle(
-                                    color: on
-                                        ? SleepTheme.accentBright
-                                        : SleepTheme.text,
-                                    fontSize: 13.5,
-                                    fontWeight: on
-                                        ? FontWeight.w600
-                                        : FontWeight.w400,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  '${t.summary}　${t.createdText}　${t.sizeText}',
-                                  style: const TextStyle(
-                                    color: SleepTheme.textDim,
-                                    fontSize: 11,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '删除',
-                            icon: const Icon(Icons.close_rounded, size: 17),
-                            color: SleepTheme.dim,
-                            onPressed: () => _confirmDelete(t),
-                          ),
-                        ],
-                      ),
-                    ),
+          : Column(
+              children: <Widget>[
+                Expanded(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    itemCount: list.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (BuildContext ctx, int i) =>
+                        _tile(list, i),
                   ),
-                );
-              },
+                ),
+                // 多选模式下底部出现删除条
+                if (_selecting)
+                  _deleteBar(total: list.length),
+              ],
             ),
     );
+  }
+
+  Widget _tile(List<AudioTrack> list, int i) {
+    final AudioTrack t = list[i];
+    final bool on = i == _p.index;
+    final bool picked = _selected.contains(t.id);
+
+    return Material(
+      color: picked
+          ? SleepTheme.selected
+          : (on ? SleepTheme.selected : SleepTheme.surface),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: () async {
+          if (_selecting) {
+            // 多选模式：点一下即勾选/取消，不播放
+            setState(() {
+              if (picked) {
+                _selected.remove(t.id);
+              } else {
+                _selected.add(t.id);
+              }
+            });
+            return;
+          }
+          await _p.playAt(i);
+          if (mounted) Navigator.of(context).pop();
+        },
+        onLongPress: _selecting
+            ? null
+            : () {
+                // 长按进入多选，并顺手选上这一条
+                setState(() {
+                  _selecting = true;
+                  _selected.add(t.id);
+                });
+              },
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: picked
+                  ? SleepTheme.accentBright
+                  : (on ? SleepTheme.accentBright : SleepTheme.cardBorder),
+              width: picked || on ? 1.4 : 1.0,
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              if (_selecting)
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Icon(
+                    picked
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    size: 20,
+                    color:
+                        picked ? SleepTheme.accentBright : SleepTheme.dim,
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Icon(
+                    on && _p.playing
+                        ? Icons.graphic_eq_rounded
+                        : Icons.music_note_rounded,
+                    size: 18,
+                    color: on ? SleepTheme.accentBright : SleepTheme.dim,
+                  ),
+                ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '${t.modeName} · ${t.durationText}',
+                      style: TextStyle(
+                        color: (on || picked)
+                            ? SleepTheme.accentBright
+                            : SleepTheme.text,
+                        fontSize: 13.5,
+                        fontWeight:
+                            (on || picked) ? FontWeight.w600 : FontWeight.w400,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${t.summary}　${t.createdText}　${t.sizeText}',
+                      style: const TextStyle(
+                        color: SleepTheme.textDim,
+                        fontSize: 11,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              if (!_selecting)
+                IconButton(
+                  tooltip: '删除',
+                  icon: const Icon(Icons.close_rounded, size: 17),
+                  color: SleepTheme.dim,
+                  onPressed: () => _confirmDelete(t),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 多选模式下的底部删除条。
+  Widget _deleteBar({required int total}) {
+    final bool any = _selected.isNotEmpty;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+      decoration: const BoxDecoration(
+        color: SleepTheme.bgDeep,
+        border: Border(
+          top: BorderSide(color: SleepTheme.cardBorder, width: 1.0),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          children: <Widget>[
+            Text(
+              any ? '已选 ${_selected.length} / $total' : '点条目勾选',
+              style: TextStyle(
+                color: any ? SleepTheme.dim : SleepTheme.textDim,
+                fontSize: 12,
+              ),
+            ),
+            const Spacer(),
+            SizedBox(
+              height: 44,
+              child: ElevatedButton(
+                onPressed: any ? _confirmDeleteMany : null,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor:
+                      any ? SleepTheme.selected : SleepTheme.chipIdle,
+                  foregroundColor:
+                      any ? SleepTheme.accentBright : SleepTheme.textDim,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                    side: BorderSide(
+                      color: any ? SleepTheme.accent : SleepTheme.chipBorder,
+                      width: any ? 1.2 : 1.0,
+                    ),
+                  ),
+                ),
+                child: Text(
+                  any ? '删除 ${_selected.length} 段' : '删除',
+                  style: const TextStyle(fontSize: 13.5, letterSpacing: 1),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteMany() async {
+    final List<AudioTrack> picked = _p.queue
+        .where((AudioTrack t) => _selected.contains(t.id))
+        .toList();
+    if (picked.isEmpty) return;
+
+    final int bytes =
+        picked.fold(0, (int s, AudioTrack t) => s + t.sizeBytes);
+    final String sizeText = bytes < 1024 * 1024
+        ? '${(bytes / 1024).toStringAsFixed(0)} KB'
+        : '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: SleepTheme.surface,
+        title: Text(
+          '删除选中的 ${picked.length} 段？',
+          style: const TextStyle(color: SleepTheme.text, fontSize: 15),
+        ),
+        content: Text(
+          '共 $sizeText，文件会一起删掉，不能恢复。',
+          style: const TextStyle(
+              color: SleepTheme.dim, fontSize: 12, height: 1.7),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消',
+                style: TextStyle(color: SleepTheme.dim)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除',
+                style: TextStyle(color: Color(0xFFE0A080))),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    // 正在播的那一首被删了，先停，避免播放器抓着不存在的文件
+    final AudioTrack? playing = _p.current;
+    if (playing != null && _selected.contains(playing.id)) {
+      await _p.pause();
+    }
+
+    final int removed = await AudioLibrary.instance.removeMany(picked);
+    _p.setQueue(AudioLibrary.instance.tracks);
+    if (mounted) {
+      setState(() {});
+      _exitSelecting();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已删除 $removed 段'),
+          backgroundColor: SleepTheme.selected,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Future<void> _confirmDelete(AudioTrack t) async {
@@ -650,17 +864,17 @@ class _QueuePageState extends State<QueuePage> {
         ],
       ),
     );
-    if (ok == true) {
-      await AudioLibrary.instance.remove(t);
-      // 删完后列表变短，原来的下标可能越界。
-      // setQueue 内部还会再 clamp 一次，这里先算个安全值。
-      final List<AudioTrack> left = AudioLibrary.instance.tracks;
-      final int safe = left.isEmpty
-          ? 0
-          : (_p.index >= left.length ? left.length - 1 : _p.index);
-      _p.setQueue(left, startIndex: safe);
-      if (mounted) setState(() {});
+    if (ok != true) return;
+
+    // 删的是正在播的那一首就停下来
+    if (_p.current?.id == t.id) {
+      await _p.pause();
     }
+    await AudioLibrary.instance.remove(t);
+
+    // 删完后列表变短，原来的下标可能越界。setQueue 内部会 clamp。
+    _p.setQueue(AudioLibrary.instance.tracks);
+    if (mounted) setState(() {});
   }
 
   Future<void> _confirmClear() async {
@@ -690,10 +904,13 @@ class _QueuePageState extends State<QueuePage> {
         ],
       ),
     );
-    if (ok == true) {
-      await AudioLibrary.instance.clear();
-      _p.setQueue(<AudioTrack>[]);
-      if (mounted) setState(() {});
+    if (ok != true) return;
+    await _p.pause();
+    await AudioLibrary.instance.clear();
+    _p.setQueue(<AudioTrack>[]);
+    if (mounted) {
+      setState(() {});
+      _exitSelecting();
     }
   }
 }

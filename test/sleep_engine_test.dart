@@ -520,6 +520,107 @@ void main() {
     });
   });
 
+  group('ScriptBuilder.breath —— 呼吸训练', () {
+    test('严格交替：吸气、呼气、吸气…', () {
+      final ScriptResult r = ScriptBuilder(seed: 41).breath(const BreathConfig(
+        inhale: NumOption.fixed(2),
+        exhale: NumOption.fixed(2),
+        minutes: 5,
+      ));
+      expect(r.lines.length, greaterThan(10));
+      for (int i = 0; i < r.lines.length; i++) {
+        expect(r.lines[i].text, i.isEven ? '吸气' : '呼气',
+            reason: '第 $i 句应该是${i.isEven ? "吸气" : "呼气"}');
+      }
+    });
+
+    test('不会连着两个吸气', () {
+      final ScriptResult r = ScriptBuilder(seed: 42).breath(const BreathConfig(
+        inhale: NumOption.fixed(2),
+        exhale: NumOption.fixed(2),
+        minutes: 5,
+      ));
+      for (int i = 0; i < r.lines.length - 1; i++) {
+        expect(r.lines[i].text == r.lines[i + 1].text, isFalse,
+            reason: '第 $i 和第 ${i + 1} 句都是 ${r.lines[i].text}');
+      }
+    });
+
+    test('全部居中播放（不做左右交替）', () {
+      final ScriptResult r = ScriptBuilder(seed: 43).breath(const BreathConfig(
+        minutes: 3,
+      ));
+      for (final ScriptLine l in r.lines) {
+        expect(l.side, Side.center, reason: '呼吸不该有左右方向');
+      }
+    });
+
+    test('一轮总长精确等于 吸气+呼气', () {
+      final ScriptResult r = ScriptBuilder(seed: 44).breath(const BreathConfig(
+        inhale: NumOption.fixed(2),
+        exhale: NumOption.fixed(2),
+        holdAfterInhale: NumOption.fixed(0),
+        holdAfterExhale: NumOption.fixed(0),
+        minutes: 3,
+      ));
+      // 每两句一轮。念一个字约 0.6 秒 + gapAfter 应等于设定秒数。
+      // 所以一整轮（吸+呼）的"字时长+静音时长"应 = 4 秒。
+      for (int i = 0; i + 1 < r.lines.length; i += 2) {
+        final int total =
+            r.lines[i].gapAfter.inMilliseconds +
+                r.lines[i + 1].gapAfter.inMilliseconds +
+                1200; // 两个词各 0.6 秒
+        expect((total - 4000).abs(), lessThanOrEqualTo(2),
+            reason: '第 ${i ~/ 2} 轮是 $total 毫秒，应为 4000');
+      }
+    });
+
+    test('屏息会加进静音里', () {
+      final ScriptResult noHold =
+          ScriptBuilder(seed: 45).breath(const BreathConfig(
+        inhale: NumOption.fixed(2),
+        exhale: NumOption.fixed(2),
+        holdAfterInhale: NumOption.fixed(0),
+        minutes: 3,
+      ));
+      final ScriptResult withHold =
+          ScriptBuilder(seed: 45).breath(const BreathConfig(
+        inhale: NumOption.fixed(2),
+        exhale: NumOption.fixed(2),
+        holdAfterInhale: NumOption.fixed(1),
+        minutes: 3,
+      ));
+      expect(withHold.lines[0].gapAfter.inMilliseconds,
+          noHold.lines[0].gapAfter.inMilliseconds + 1000);
+    });
+
+    test('随机呼吸长度落在 1~3 秒', () {
+      final ScriptResult r = ScriptBuilder(seed: 46).breath(const BreathConfig(
+        inhale: NumOption.random(),
+        exhale: NumOption.random(),
+        minutes: 10,
+      ));
+      final Set<int> lengths = <int>{
+        for (final ScriptLine l in r.lines)
+          ((l.gapAfter.inMilliseconds + 600) / 1000).round(),
+      };
+      expect(lengths.every((int v) => v >= 1 && v <= 3), isTrue,
+          reason: '实际长度 $lengths');
+    });
+
+    test('时长越长句子越多', () {
+      final int one = ScriptBuilder(seed: 47)
+          .breath(const BreathConfig(minutes: 1))
+          .lines
+          .length;
+      final int five = ScriptBuilder(seed: 47)
+          .breath(const BreathConfig(minutes: 5))
+          .lines
+          .length;
+      expect(five, greaterThan(one * 3));
+    });
+  });
+
   group('NumOption / 时长', () {
     test('固定值不受随机影响', () {
       const NumOption o = NumOption.fixed(4);

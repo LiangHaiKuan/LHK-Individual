@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'audio_library.dart';
 import 'body_page.dart';
+import 'breath_page.dart';
 import 'count_page.dart';
 import 'player_page.dart';
 import 'random_page.dart';
@@ -97,6 +98,13 @@ class _SleepHomePageState extends State<SleepHomePage> {
                 desc: '0~10 之间走，猜下一个是几',
                 icon: Icons.casino_outlined,
                 onTap: () => _go(context, const RandomNumberPage()),
+              ),
+              const SizedBox(height: 12),
+              _ModeCard(
+                title: '呼吸训练',
+                desc: '吸气、呼气，跟着节奏慢慢沉下去',
+                icon: Icons.air_rounded,
+                onTap: () => _go(context, const BreathPage()),
               ),
               const SizedBox(height: 24),
               // 播放列表入口。

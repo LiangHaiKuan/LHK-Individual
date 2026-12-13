@@ -216,6 +216,31 @@ class AudioLibrary {
     await _saveIndex();
   }
 
+  /// 批量删。返回真正删掉的条数。
+  ///
+  /// 逐个删而不是批量删目录：删到一半失败时，
+  /// 已经删掉的能从列表里去掉，剩下的还留着，不会整体报废。
+  Future<int> removeMany(List<AudioTrack> list) async {
+    if (list.isEmpty) return 0;
+    final Set<String> ids = list.map((AudioTrack t) => t.id).toSet();
+    final Directory d = await _ensureDir();
+
+    int ok = 0;
+    for (final AudioTrack t in list) {
+      try {
+        final File f = File('${d.path}/${t.fileName}');
+        if (await f.exists()) await f.delete();
+        _tracks.removeWhere((AudioTrack x) => x.id == t.id);
+        ok++;
+      } catch (e) {
+        L.w('LIB', '删 ${t.fileName} 失败：$e');
+      }
+    }
+    await _saveIndex();
+    L.i('LIB', '批量删除 $ok/${ids.length}');
+    return ok;
+  }
+
   /// 清空整个列表和所有文件。
   Future<void> clear() async {
     try {
