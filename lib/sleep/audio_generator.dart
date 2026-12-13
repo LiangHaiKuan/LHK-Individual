@@ -92,23 +92,36 @@ class AudioGenerator {
         Int16List pcm = r.pcm.samples;
         final int ch = r.pcm.channels;
 
-        // ── 2. 加工：裁静音 → 重采样 → 归一化 ──
+        // ── 2. 加工：裁静音 → 重采样 → 归一化 → 降单声道 ──
+        //
+        // 顺序是有讲究的：
+        //   先裁静音（按原始采样率算 pad 帧数才对）
+        //   再重采样（裁完变短，重采样更快）
+        //   再归一化（峰值要在最终长度上算）
+        //   最后降单声道（前面几步都要知道声道数 ch）
         pcm = trimSilence(
           pcm, ch,
           sampleRate: r.pcm.sampleRate,
           padMs: 30,
         );
         if (pcm.isEmpty) {
+          // 缓存空数组而不是跳过缓存：否则下次这个字又会被重新合成一遍
           L.w('GEN', '"$text" 合成出来全是静音，跳过');
-          cache[text] = pcm;
+          cache[text] = Int16List(0);
           done++;
           continue;
         }
         pcm = resampleTo(pcm, ch, r.pcm.sampleRate, targetSampleRate);
         pcm = normalizePeak(pcm);
 
-        cache[text] = pcm;
-        L.d('GEN', '"$text" 加工完成：${pcm.length ~/ ch} 帧');
+        // 缓存前统一降成单声道。
+        //
+        // 这一步不能省：TTS 的输出可能是单声道也可能是双声道（看引擎），
+        // 如果直接把双声道的数据缓存下来，拼接时按单声道读，
+        // 一首"一二三四"就会被当成"一一个二二个"…帧数翻倍，
+        // 听感上是语速突然变慢一半。降成单声道后，后面统一按 1 声道处理。
+        cache[text] = _toMono(pcm, ch);
+        L.d('GEN', '"$text" 加工完成：${cache[text]!.length} 帧（单声道）');
       } catch (e) {
         if (e is TtsUnsupportedException) rethrow;
         L.e('GEN', '"$text" 合成失败', e);
@@ -188,6 +201,25 @@ class AudioGenerator {
     // 文件名只用 ASCII，避免某些系统上中文路径写不进去
     final int code = s.hashCode & 0x7fffffff;
     return 'w${code.toRadixString(16)}';
+  }
+
+  /// 多声道 → 单声道（取平均）。
+  ///
+  /// 为什么取平均而不是只取左声道：TTS 的双声道通常是"两轨相同"的假立体声，
+  /// 取平均和取左轨结果一样；但万一某天接了真立体声源（比如自己录的音），
+  /// 只取左轨会丢掉右声道的信息。取平均是两种情况都安全的选择。
+  static Int16List _toMono(Int16List pcm, int channels) {
+    if (channels <= 1) return pcm;
+    final int frames = pcm.length ~/ channels;
+    final Int16List out = Int16List(frames);
+    for (int i = 0; i < frames; i++) {
+      int sum = 0;
+      for (int c = 0; c < channels; c++) {
+        sum += pcm[i * channels + c];
+      }
+      out[i] = (sum / channels).round().clamp(-32768, 32767);
+    }
+    return out;
   }
 }
 
