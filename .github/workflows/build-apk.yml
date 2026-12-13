@@ -241,6 +241,10 @@ jobs:
       # 挂到一个固定 tag（latest）的 Release 上，手机上收藏一个链接
       # 就能随时点开下载，完全不用碰电脑。
       #
+      # 注意 prerelease 必须 false：标成 prerelease 的 release 不会出现在
+      # Releases 默认列表里，手机上打开 /releases 会看到"没有任何 release"，
+      # 而且 make_latest 对 prerelease 无效。这个坑踩过。
+      #
       # 只在 push 到 main 时做（手动跑 universal 时不覆盖 latest）。
       # ────────────────────────────────────────────────
       - name: 更新「最新版」下载页
@@ -267,5 +271,11 @@ jobs:
             > 如果装的时候提示「签名不一致」，先卸载旧版再装一次，
             > 之后就不会再出现（前提是配好了固定签名证书）。
           files: build/app/outputs/flutter-apk/app-release.apk
-          prerelease: true
+          draft: false
+          prerelease: false
+          # 不抢 GitHub 的 "Latest" 标记 —— 那个留给正式版（release.yml）。
+          # 这里只是"随手能下到最新构建"，用固定 tag latest 就够。
+          make_latest: false
+          # 每次覆盖同一个附件，避免堆积几十个 apk
+          overwrite_files: true
           fail_on_unmatched_files: false
