@@ -1,5 +1,7 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../debug/log_bus.dart';
 import 'audio_library.dart';
 import 'sleep_player.dart';
 import 'sleep_widgets.dart';
@@ -36,6 +38,21 @@ class _PlayerPageState extends State<PlayerPage> {
   void initState() {
     super.initState();
     _p.addListener(_onChanged);
+
+    // 用户要求："默认把定时任务打开 60 分钟，默认打开。"
+    //
+    // 放在播放页首次进入时设，而不是 app 启动就设：
+    //   · 启动就设定时，用户只是进来看看配置，倒计时也在跑，没意义
+    //   · 进了播放页才说明真要听了，这时候开定时才合理
+    // 如果已经有定时在跑（比如用户手动设过 30 分钟），不覆盖。
+    if (_p.sleepTotal == null) {
+      // 等第一帧之后再设，避免 initState 里 notifyListeners 触发重建警告
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _p.sleepTotal == null) {
+          _p.setSleepTimer(SleepPlayer.defaultSleepTimer);
+        }
+      });
+    }
   }
 
   @override
@@ -67,13 +84,6 @@ class _PlayerPageState extends State<PlayerPage> {
             fontWeight: FontWeight.w400,
           ),
         ),
-        actions: <Widget>[
-          IconButton(
-            tooltip: '播放列表',
-            icon: const Icon(Icons.queue_music_rounded, size: 22),
-            onPressed: _openQueue,
-          ),
-        ],
       ),
       body: SafeArea(
         child: t == null
@@ -89,7 +99,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 ),
               )
             : Padding(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
                 child: Column(
                   children: <Widget>[
                     const Spacer(flex: 2),
@@ -98,13 +108,76 @@ class _PlayerPageState extends State<PlayerPage> {
                     _progressArea(),
                     const SizedBox(height: 22),
                     _controls(),
-                    const SizedBox(height: 26),
+                    const SizedBox(height: 22),
+                    _volumeBar(),
+                    const SizedBox(height: 18),
                     _bottomBar(),
-                    const Spacer(flex: 3),
+                    const Spacer(flex: 2),
+                    // 播放列表入口放在最底部，做成整条宽按钮。
+                    // 原来缩在右上角一个小图标，用户说"太小了、找不到"。
+                    _openQueueBar(),
                   ],
                 ),
               ),
       ),
+    );
+  }
+
+  // ── 音量条 ──
+
+  /// 音量条。
+  ///
+  /// 这条不只是调音量，它同时是"渐变基准"的重置入口：
+  /// 用户拖动它，音量渐变就从新位置重新计时、重新往 30% 降。
+  /// （用户原话："假设中途改变了音量，你就重新再算一遍。"）
+  Widget _volumeBar() {
+    final bool hasTimer = _p.sleepTotal != null;
+    final int shownPct = (_p.volume * 100).round();
+
+    return Row(
+      children: <Widget>[
+        Icon(
+          shownPct == 0
+              ? Icons.volume_off_rounded
+              : (shownPct < 40
+                  ? Icons.volume_down_rounded
+                  : Icons.volume_up_rounded),
+          size: 19,
+          color: SleepTheme.dim,
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 2.5,
+              activeTrackColor: SleepTheme.accent,
+              inactiveTrackColor: SleepTheme.chipIdle,
+              thumbColor: SleepTheme.accentBright,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
+              overlayColor: SleepTheme.accent.withOpacity(0.12),
+            ),
+            child: Slider(
+              value: _p.volume.clamp(0.0, 1.0),
+              // 拖动时实时改，这样能听到变化
+              onChanged: (double v) => _p.setVolume(v),
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 46,
+          child: Text(
+            // 有定时在跑时，顺势提示"最终会降到多少"，
+            // 免得用户以为"怎么越来越小声，是不是坏了"
+            hasTimer ? '$shownPct%↓' : '$shownPct%',
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              color: SleepTheme.textDim,
+              fontSize: 11,
+              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -471,6 +544,65 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
+  /// 底部的"播放列表"整条按钮。
+  ///
+  /// 用户反馈：原来缩在右上角一个小图标，"太小了、找不到"。
+  /// 现在做成整宽的一条，跟主流播放器的"播放列表"位置一致（底部）。
+  /// 顺便把"第几首 / 共几首"和总时长也带上，一眼知道点进去有什么。
+  Widget _openQueueBar() {
+    final int total = _p.queue.length;
+    final int idx = _p.index + 1;
+    return Material(
+      color: SleepTheme.chipIdle,
+      borderRadius: BorderRadius.circular(11),
+      child: InkWell(
+        onTap: _openQueue,
+        borderRadius: BorderRadius.circular(11),
+        child: Container(
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: SleepTheme.chipBorder, width: 1.0),
+          ),
+          child: Row(
+            children: <Widget>[
+              const Icon(
+                Icons.queue_music_rounded,
+                size: 21,
+                color: SleepTheme.accentBright,
+              ),
+              const SizedBox(width: 12),
+              const Text(
+                '播放列表',
+                style: TextStyle(
+                  color: SleepTheme.text,
+                  fontSize: 14,
+                  letterSpacing: 1.5,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                total > 0 ? '$idx / $total' : '空',
+                style: const TextStyle(
+                  color: SleepTheme.dim,
+                  fontSize: 12,
+                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: SleepTheme.dim,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   static String _fmt(Duration d) {
     final int m = d.inMinutes;
     final int s = d.inSeconds.remainder(60);
@@ -547,6 +679,12 @@ class _QueuePageState extends State<QueuePage> {
           ),
         ),
         actions: <Widget>[
+          if (!_selecting)
+            IconButton(
+              tooltip: '导入音频',
+              icon: const Icon(Icons.add_rounded, size: 23),
+              onPressed: _importAudio,
+            ),
           if (list.isNotEmpty && !_selecting)
             IconButton(
               tooltip: '多选',
@@ -773,6 +911,69 @@ class _QueuePageState extends State<QueuePage> {
         ),
       ),
     );
+  }
+
+  /// 从手机里导入音频（背景噪声、纯音乐）。
+  ///
+  /// 用户要求："播放列表里面可以做一个接口，可以导入音频，
+  /// 我有一些好的背景噪声、纯音乐这些我可以导入进来，混着一起听。"
+  ///
+  /// 用 file_picker 挑文件，可以多选。导入后复制进库目录，
+  /// 之后即使原文件被删了也能播。
+  Future<void> _importAudio() async {
+    try {
+      final FilePickerResult? picked = await FilePicker.platform.pickFiles(
+        allowMultiple: true,
+        type: FileType.audio,
+        withData: false, // 只要路径，不要读进内存（音频文件可能很大）
+      );
+      if (picked == null || picked.files.isEmpty) return;
+
+      int ok = 0;
+      int fail = 0;
+      for (final PlatformFile f in picked.files) {
+        final String? path = f.path;
+        if (path == null) {
+          fail++;
+          continue;
+        }
+        final AudioTrack? t = await AudioLibrary.instance.importFile(
+          sourcePath: path,
+          displayName: f.name,
+        );
+        if (t == null) {
+          fail++;
+        } else {
+          ok++;
+        }
+      }
+
+      // 导入完刷新队列，新导入的排在前面
+      _p.setQueue(AudioLibrary.instance.tracks);
+      if (!mounted) return;
+      setState(() {});
+
+      final String msg = fail == 0
+          ? '已导入 $ok 个文件'
+          : '导入 $ok 个，$fail 个失败';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: SleepTheme.selected,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      L.e('LIB', '导入流程出错', e);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('导入失败：$e'),
+          backgroundColor: const Color(0xFF3A2A20),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Future<void> _confirmDeleteMany() async {

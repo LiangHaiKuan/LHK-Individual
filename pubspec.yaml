@@ -21,6 +21,8 @@ dependencies:
   flutter_tts: ^4.2.3
   # 播放合成好的 wav（睡眠 APP 用）
   audioplayers: ^6.1.0
+  # 从手机里挑音频文件导入播放列表（背景噪声、纯音乐）
+  file_picker: ^8.1.2
 
 dev_dependencies:
   flutter_test:

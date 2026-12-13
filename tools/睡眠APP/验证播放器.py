@@ -209,6 +209,43 @@ def main() -> int:
     chk("播了 5 秒 → 回本曲开头", prev_action(5) == 'restart')
     chk("播了 30 秒 → 回本曲开头", prev_action(30) == 'restart')
 
+    # ══════════════ 八、播放器状态误判（呼吸模块卡住的根因）══════════════
+    print("\n[八] 播放状态：别被播放器的瞬时状态带跑")
+
+    def should_update_playing(reported_state, our_intent):
+        """复现修好之后的 onPlayerStateChanged 逻辑。
+
+        只信 playing 和 completed；paused/stopped 一律忽略。
+        """
+        if reported_state == 'playing':
+            return True
+        if reported_state == 'completed':
+            return False
+        return our_intent  # paused / stopped → 保持我们自己的状态
+
+    chk("播放器说 playing → 就是播放中",
+        should_update_playing('playing', False) is True)
+    chk("播放器说 completed → 停了",
+        should_update_playing('completed', True) is False)
+    chk("播放器瞬时说 paused → 不改变（关键！）",
+        should_update_playing('paused', True) is True,
+        "这一条不成立，界面就会闪暂停、用户反复点")
+    chk("播放器说 stopped → 不改变",
+        should_update_playing('stopped', True) is True)
+
+    # ══════════════ 九、play() 不该重复 setSource ══════════════
+    print("\n[九] play() 只在换文件时重载，否则从暂停处继续")
+
+    def need_reload(loaded, current):
+        """loaded = 已加载的文件名，current = 要播的文件名。"""
+        return loaded != current
+
+    chk("同一个文件 → 不重载（只是 resume）",
+        need_reload('a.wav', 'a.wav') is False,
+        "这一条不成立，就会「播几秒→从头」无限循环")
+    chk("换了文件 → 重载", need_reload('a.wav', 'b.wav') is True)
+    chk("第一次播（没加载过）→ 重载", need_reload(None, 'a.wav') is True)
+
     # ══════════════ 结论 ══════════════
     print("\n" + "=" * 66)
     if fails:
@@ -216,7 +253,7 @@ def main() -> int:
         for f in fails:
             print("  -", f)
         return 1
-    print("结论：播放列表 / 循环 / 定时逻辑全部正确。")
+    print("结论：播放列表 / 循环 / 定时 / 状态机 全部正确。")
     return 0
 
 

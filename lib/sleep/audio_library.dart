@@ -241,6 +241,79 @@ class AudioLibrary {
     return ok;
   }
 
+  /// 把外部音频文件导入播放列表。
+  ///
+  /// 用户要求："播放列表里面可以导入音频，我有一些好的背景噪声、
+  /// 纯音乐，可以导入进来混着一起听。"
+  ///
+  /// 注意这是**导入**不是引用：
+  /// 把文件**复制**进库目录，而不是记住原路径。
+  /// 因为手机相册/下载目录里的原文件随时可能被用户删掉或移动，
+  /// 记住原路径的话，下次打开就播不了了。
+  ///
+  /// 返回导入成功的记录；失败返回 null（调用方负责提示）。
+  Future<AudioTrack?> importFile({
+    required String sourcePath,
+    required String displayName,
+  }) async {
+    try {
+      final File src = File(sourcePath);
+      if (!await src.exists()) {
+        L.w('LIB', '导入失败：源文件不存在 $sourcePath');
+        return null;
+      }
+
+      final Directory d = await _ensureDir();
+
+      // 用时间戳 + 原扩展名做新文件名，避免重名覆盖
+      final String stamp =
+          DateTime.now().millisecondsSinceEpoch.toRadixString(36);
+      final String ext = _extOf(displayName);
+      final String fileName = 'import_$stamp$ext';
+
+      await src.copy('${d.path}/$fileName');
+      final int size = await File('${d.path}/$fileName').length();
+
+      final AudioTrack t = AudioTrack(
+        id: 'imp_$stamp',
+        fileName: fileName,
+        modeKey: 'import',
+        modeName: _prettyName(displayName),
+        summary: '导入 · $ext',
+        durationMs: 0, // 导入的拿不到时长，播的时候由播放器补
+        createdAt: DateTime.now(),
+        sizeBytes: size,
+      );
+
+      await add(t);
+      L.i('LIB', '导入成功 $displayName → $fileName ($size bytes)');
+      return t;
+    } catch (e) {
+      L.e('LIB', '导入失败', e);
+      return null;
+    }
+  }
+
+  /// 取扩展名（带点）。取不到就用 .mp3。
+  static String _extOf(String name) {
+    final int i = name.lastIndexOf('.');
+    if (i < 0 || i == name.length - 1) return '.mp3';
+    final String e = name.substring(i).toLowerCase();
+    // 只接受常见音频扩展名，其他一律当 mp3
+    const List<String> ok = <String>[
+      '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus', '.wma',
+    ];
+    return ok.contains(e) ? e : '.mp3';
+  }
+
+  /// 去掉文件后缀，当显示名用。
+  static String _prettyName(String name) {
+    final int i = name.lastIndexOf('.');
+    final String base = i > 0 ? name.substring(0, i) : name;
+    // 太长会撑破列表，截断
+    return base.length > 20 ? '${base.substring(0, 20)}…' : base;
+  }
+
   /// 清空整个列表和所有文件。
   Future<void> clear() async {
     try {

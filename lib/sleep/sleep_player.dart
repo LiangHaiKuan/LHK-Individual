@@ -63,6 +63,31 @@ class SleepPlayer extends ChangeNotifier {
   DateTime? _sleepTimerStart;
   Timer? _sleepTimer;
 
+  // ── 音量渐变（助眠淡出）──
+  //
+  // 需求原话："默认把定时任务打开 60 分钟。假设起始音量是 50%，
+  // 第 60 分钟结束时要降到 50% × 30% = 15%。过程中缓慢降低。
+  // 中途改变了音量，就重新再算一遍。"
+  //
+  // 实现思路（比"每秒乘个系数"简单可靠得多）：
+  //   · 记下"起始音量 startVolume"和"起始时间 startAt"
+  //   · 任意时刻的音量 = startVolume × 线性插值(1 → 0.3)
+  //   · 中途用户改音量 → 把当前音量当作新的 startVolume，时间重新计时
+  //
+  // 这样是**线性**下降而不是指数下降，最后正好落在 30%，
+  // 不会出现"降了半天还有一大半"或者"突然没声"。
+  double _volumeBase = 1.0; // 渐变起点音量（1.0 = 系统当前音量满打）
+  DateTime? _fadeStart;
+  Duration? _fadeTotal;
+  Timer? _fadeTimer;
+
+  /// 渐变结束时的目标比例（相对起始音量）。0.3 = 降到 30%。
+  static const double fadeTargetRatio = 0.3;
+
+  /// 当前应用内音量（0~1，相对系统音量）。
+  double _volume = 1.0;
+  double get volume => _volume;
+
   // ── Getters ──
   List<AudioTrack> get queue => List<AudioTrack>.unmodifiable(_queue);
   int get index => _index;
@@ -89,11 +114,16 @@ class SleepPlayer extends ChangeNotifier {
 
   // ── 初始化 ──
 
+  /// 默认定时时长。用户要求"默认把定时任务打开 60 分钟"。
+  static const Duration defaultSleepTimer = Duration(minutes: 60);
+
   Future<void> init() async {
     if (_ready) return;
     _ready = true;
 
     _player.setReleaseMode(ReleaseMode.stop);
+    // 一开始音量就是满的（1.0 = 跟随系统音量）
+    await _player.setVolume(1.0);
 
     _player.onPositionChanged.listen((Duration p) {
       _position = p;
@@ -109,8 +139,26 @@ class SleepPlayer extends ChangeNotifier {
     });
 
     _player.onPlayerStateChanged.listen((PlayerState s) {
-      _playing = s == PlayerState.playing;
-      notifyListeners();
+      // ── 别无条件用播放器上报的状态覆盖 _playing ──
+      //
+      // audioplayers 在 Android 上有个老毛病：setSource / seek 之后
+      // 会短暂上报一次 paused 或 stopped，然后才回到 playing。
+      // 如果直接照搬，UI 会闪一下"暂停"，
+      // 用户以为卡住了就去点播放 —— 那一下又把播放位置重置，
+      // 于是「播几秒 → 显示暂停 → 点击 → 从头播」无限循环。
+      //
+      // 所以只在播放器明确进入"非暂停"时才信任它；
+      // "暂停"这件事只由我们自己的 pause() 决定。
+      // （真正的暂停都是我们主动调的，不会有第三方来暂停。）
+      if (s == PlayerState.playing) {
+        _playing = true;
+        notifyListeners();
+      } else if (s == PlayerState.completed) {
+        _playing = false;
+        notifyListeners();
+      }
+      // paused / stopped 一律忽略，等 onPlayerComplete 或
+      // 我们自己的 pause() 来处理
     });
 
     _player.onPlayerComplete.listen((_) {
@@ -145,21 +193,39 @@ class SleepPlayer extends ChangeNotifier {
 
   // ── 播放控制 ──
 
+  /// 当前已经加载进来的音频文件名。空 = 还没加载任何东西。
+  ///
+  /// 用它来判断"要不要重新 setSource"。
+  /// 这是修「播几秒就卡住、要反复点播放」那个 bug 的关键。
+  String? _loadedFileName;
+
   Future<void> play() async {
     final AudioTrack? t = current;
     if (t == null) return;
     try {
       final String path = await AudioLibrary.instance.pathOf(t);
-      // setSource + resume 而不是直接 play(url)：
-      //   · play() 内部也会 setSource，但某些平台版本上会偶发
-      //     "还没准备好就 resume"导致开头发闷
-      //   · 分开写可以确保 source 真的设好了再播
-      await _player.setSource(DeviceFileSource(path));
+
+      // ── 只在真的要换文件时才 setSource ──
+      //
+      // 这是那个「呼吸模块播几秒就卡、要反复点播放暂停」bug 的根因：
+      //
+      //   setSource() 不只是"设源"，它会把播放位置**重置到 0**，
+      //   并且重新解码。原来每次 play() 都无条件 setSource，
+      //   于是用户每点一次播放，就从头重新加载一遍 ——
+      //   听感就是"播了几秒又停，再点又播几秒"。
+      //
+      //   现在记住已经加载的是哪个文件：同一个文件就只 resume，
+      //   位置从暂停的地方接着走。
+      if (_loadedFileName != t.fileName) {
+        await _player.setSource(DeviceFileSource(path));
+        _loadedFileName = t.fileName;
+        _position = Duration.zero;
+      }
+
       await _player.resume();
       _playing = true;
       // 先用记录里的时长兜底，等 onDurationChanged 再纠正
-      _duration = t.duration;
-      _position = Duration.zero;
+      if (_duration.inMilliseconds == 0) _duration = t.duration;
       notifyListeners();
       L.i('PLAYER', '播放 ${t.fileName} ${t.summary}');
     } catch (e) {
@@ -312,13 +378,23 @@ class SleepPlayer extends ChangeNotifier {
   // ── 定时关闭 ──
 
   /// 设定 X 分钟后停止播放。传 null 取消。
+  ///
+  /// 定时和音量渐变是**绑在一起**的：
+  /// 设了定时，音量就在这段时间里从当前值缓慢降到 30%，到点停止。
+  /// 用户的原话："默认打开 60 分钟，结束时降到 50% × 30%"。
   void setSleepTimer(Duration? d) {
     _sleepTimer?.cancel();
     _sleepTimer = null;
+    _fadeTimer?.cancel();
+    _fadeTimer = null;
 
     if (d == null || d <= Duration.zero) {
       _sleepTimerTotal = null;
       _sleepTimerStart = null;
+      _fadeStart = null;
+      _fadeTotal = null;
+      // 取消定时 → 音量恢复原值，不然用户下次播会莫名其妙很小声
+      _applyVolume(1.0);
       notifyListeners();
       L.i('PLAYER', '定时取消');
       return;
@@ -326,23 +402,93 @@ class SleepPlayer extends ChangeNotifier {
 
     _sleepTimerTotal = d;
     _sleepTimerStart = DateTime.now();
+
+    // 音量渐变从"现在这个音量"开始算。
+    _startFade(d);
+
     _sleepTimer = Timer.periodic(const Duration(seconds: 1), (Timer t) {
       if (sleepRemaining == Duration.zero) {
         t.cancel();
         _sleepTimer = null;
         _expireSleepTimer();
       } else {
-        notifyListeners(); // 让界面上的倒计时跟着走
+        // 每秒推一次音量（不做成 60 次跳变，而是每 0.5 秒一小步，
+        // 人耳听不出台阶，只觉得"慢慢变小了"）
+        _tickFade();
+        notifyListeners();
       }
     });
     notifyListeners();
-    L.i('PLAYER', '定时 ${d.inMinutes} 分钟后停止');
+    L.i('PLAYER', '定时 ${d.inMinutes} 分钟后停止，音量渐降到 '
+        '${(fadeTargetRatio * 100).round()}%');
   }
+
+  // ── 音量渐变 ──
+
+  /// 开始一段淡出。从当前音量降到 30%。
+  void _startFade(Duration total) {
+    _volumeBase = _volume <= 0.01 ? 1.0 : _volume;
+    _fadeStart = DateTime.now();
+    _fadeTotal = total;
+  }
+
+  /// 每次 tick 重算音量。
+  ///
+  /// 用**绝对时间**算而不是"每次减一点"：
+  /// 系统卡顿或定时器延迟时，累减会越算越偏（最后降不到 30%）。
+  /// 用 `已过时间 / 总时长` 直接插值，任何时候都精确。
+  void _tickFade() {
+    final DateTime? start = _fadeStart;
+    final Duration? total = _fadeTotal;
+    if (start == null || total == null || total.inMilliseconds <= 0) return;
+
+    final double p = DateTime.now()
+        .difference(start)
+        .inMilliseconds /
+        total.inMilliseconds;
+    final double t = p.clamp(0.0, 1.0);
+
+    // 线性插值：1.0 → 0.3
+    final double ratio = 1.0 - (1.0 - fadeTargetRatio) * t;
+    _applyVolume(_volumeBase * ratio);
+  }
+
+  void _applyVolume(double v) {
+    final double clamped = v.clamp(0.0, 1.0);
+    if ((clamped - _volume).abs() < 0.001) return;
+    _volume = clamped;
+    _player.setVolume(clamped);
+  }
+
+  /// 用户手动拖音量条。
+  ///
+  /// 用户的原话："中途改变了音量，就重新再算一遍。"
+  /// 所以这里把新音量当作渐变的新起点，时间也重新计时。
+  void setVolume(double v) {
+    _volume = v.clamp(0.0, 1.0);
+    _player.setVolume(_volume);
+
+    // 有定时在跑 → 以新音量为基准重新开始降
+    final Duration? total = _sleepTimerTotal;
+    if (total != null) {
+      _volumeBase = _volume <= 0.01 ? 1.0 : _volume;
+      _fadeStart = DateTime.now();
+      _fadeTotal = total;
+      L.i('PLAYER', '手动改音量，渐变基准重置为 ${(_volume * 100).round()}%');
+    }
+    notifyListeners();
+  }
+
+  /// 当前音量是起始音量的百分之几（给界面显示）。
+  double get volumeRatioOfBase =>
+      _volumeBase <= 0.01 ? 1.0 : (_volume / _volumeBase).clamp(0.0, 1.0);
 
   Future<void> _expireSleepTimer() async {
     L.i('PLAYER', '定时到，停止播放');
     _sleepTimerTotal = null;
     _sleepTimerStart = null;
+    _fadeStart = null;
+    _fadeTotal = null;
     _playing = false;
     try {
       await _player.pause();
