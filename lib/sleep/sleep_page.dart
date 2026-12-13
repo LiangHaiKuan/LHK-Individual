@@ -180,10 +180,18 @@ class _SleepPageState extends State<SleepPage> {
     };
 
     try {
+      // 文件名带上时间戳。
+      //
+      // 不能只用 'demo_${_minutes}m.wav'：改了停顿/强度/每侧句数之后
+      // 文件名不变，播放器（和系统媒体库）可能还拿着上一次的缓存，
+      // 听起来就是"我明明改了啊怎么没变"。
+      // 每次生成一个新文件最省心，旧的由 work 目录清理兜住。
+      final String stamp =
+          DateTime.now().millisecondsSinceEpoch.toRadixString(36);
       final GenerateResult r = await _gen.generate(
         lines,
         style: _currentStyle,
-        fileName: 'demo_${_minutes}m.wav',
+        fileName: 'sleep_${_minutes}m_$stamp.wav',
       );
       if (!mounted) return;
 
@@ -196,8 +204,8 @@ class _SleepPageState extends State<SleepPage> {
 
       // 关键：不用 setSource+resume，直接用 play(DeviceFileSource)。
       // 这样一次性走完"加载→播放"，减少锁屏瞬间被打断的概率。
-      await _player.play(DeviceFileSource(r.path));
-      L.i('PLAY', '开始播放 ${r.path}');
+      await _player.play(DeviceFileSource(_audioPath!));
+      L.i('PLAY', '开始播放 $_audioPath 时长 $_audioDuration');
     } on GenerateCancelled {
       if (mounted) setState(() => _phase = Phase.idle);
     } on TtsUnsupportedException catch (e) {
@@ -394,6 +402,10 @@ class _SleepPageState extends State<SleepPage> {
           ],
         );
     }
+    // 兜底：四个 Phase 分支都 return 了，理论上到不了这里。
+    // 但 switch 语句的所有 case 都 return 时，Dart 分析器在部分版本上
+    // 仍会认为"函数可能正常走完"并报错，加一行空的保险最省事。
+    return const SizedBox.shrink();
   }
 
   Widget _settings() {

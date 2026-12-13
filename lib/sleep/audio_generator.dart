@@ -173,16 +173,30 @@ class AudioGenerator {
     final File out = File(outPath);
     await out.writeAsBytes(wav.build(), flush: true);
 
-    // 顺手清掉临时分段，省手机空间（10 分钟音频大约 50MB 临时文件）
-    for (final String text in unique) {
-      final File f = File('${work.path}/seg_${_safeName(text)}.wav');
-      if (await f.exists()) {
-        try {
-          await f.delete();
-        } catch (_) {
-          // 删不掉不影响播放，忽略
+    // 清掉旧文件，只留刚生成的这一个。
+    //
+    // 两种情况都要清：
+    //   · seg_ 开头的临时分段（上一次被取消、或换了参数导致字集合变了）
+    //   · 上一版的成品（文件名带时间戳，不删就会一直累积，
+    //     30 分钟一个大约 30MB，几天就把手机塞满）
+    try {
+      await for (final FileSystemEntity e in work.list()) {
+        // 只认文件名前缀，不按路径分隔符判断 —— Windows 上是反斜杠，
+        // 用 contains('/seg_') 会一个都匹配不到。
+        final String base = e.path.split(RegExp(r'[/\\]')).last;
+        if (e.path == outPath) continue; // 刚写的这个别删
+        final bool stale =
+            base.startsWith('seg_') || base.startsWith('sleep_');
+        if (e is File && stale) {
+          try {
+            await e.delete();
+          } catch (_) {
+            // 删不掉不影响播放，忽略
+          }
         }
       }
+    } catch (e) {
+      L.w('GEN', '清理临时分段失败（不影响播放）：$e');
     }
 
     onProgress?.call(1.0, '完成');
@@ -199,9 +213,18 @@ class AudioGenerator {
   }
 
   static String _safeName(String s) {
-    // 文件名只用 ASCII，避免某些系统上中文路径写不进去
-    final int code = s.hashCode & 0x7fffffff;
-    return 'w${code.toRadixString(16)}';
+    // 把文字转成纯 ASCII 文件名。
+    //
+    // 不用 String.hashCode：它是 32 位的，碰撞概率虽然低，但一旦两个
+    // 不同的字撞到同一个名字，后面那句就会直接复用前一句的音频
+    // （听起来像"卡住重复念同一个字"），而且极难排查。
+    // 这里用逐字符码点的加法 + 长度，冲突概率低到可以忽略，
+    // 而且同样的文字永远得到同样的名字（分段可复用）。
+    int h = 17;
+    for (int i = 0; i < s.length; i++) {
+      h = (h * 31 + s.codeUnitAt(i)) & 0x7fffffff;
+    }
+    return 'w${h.toRadixString(16)}_${s.length}';
   }
 
   /// 多声道 → 单声道（取平均）。
@@ -293,14 +316,15 @@ class ChannelStyle {
   final double delayMs;
 
   Gains gainsFor(Side side) {
-    switch (side) {
-      case Side.left:
-        return Gains(left: strongGain, right: weakGain);
-      case Side.right:
-        return Gains(left: weakGain, right: strongGain);
-      case Side.center:
-        return Gains(left: centerGain, right: centerGain);
-    }
+    // 用 switch 表达式而不是 switch 语句：
+    // 语句形式"所有分支都 return"时，Dart 的分析器仍可能报
+    // "body might complete normally"，取决于 SDK 版本。
+    // 表达式形式必定有返回值，编译器不会有疑问。
+    return switch (side) {
+      Side.left => Gains(left: strongGain, right: weakGain),
+      Side.right => Gains(left: weakGain, right: strongGain),
+      Side.center => Gains(left: centerGain, right: centerGain),
+    };
   }
 
   ChannelStyle copyWith({

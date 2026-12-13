@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""用 Python 复述一遍 Dart 里的声道裁剪 + WAV 封装逻辑，验证算法正确。
+r"""用 Python 复述一遍 Dart 里的声道裁剪 + WAV 封装逻辑，验证算法正确。
 
 为什么要在电脑上再写一份
 ------------------------
@@ -15,8 +15,8 @@
 按这套逻辑做成左右交替的样片，先听个大概。
 
 用法：
-    python tools/睡眠音频验证.py
-    python tools/睡眠音频验证.py --out build/sleep_check   # 指定输出目录
+    python tools\睡眠APP\睡眠音频验证.py
+    python tools\睡眠APP\睡眠音频验证.py --out build\sleep_check   # 指定输出目录
 """
 from __future__ import annotations
 
