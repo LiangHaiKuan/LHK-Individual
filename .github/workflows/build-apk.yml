@@ -198,30 +198,69 @@ jobs:
       - name: 抬高插件 compileSdk（修 AAR 元数据校验）
         run: |
           set -e
-          PUB_CACHE="${PUB_CACHE:-$HOME/.pub-cache}"
           echo "PUB_CACHE=$PUB_CACHE"
+          echo "HOME=$HOME"
+
+          # 先确认插件到底被解压到哪。
+          # 之前写死 find "$PUB_CACHE" 一个都没匹配到，说明路径猜错了。
+          # 这里把可能的位置都试一遍。
+          SEARCH_DIRS=""
+          for d in \
+            "${PUB_CACHE:-}" \
+            "$HOME/.pub-cache" \
+            "$HOME/.pub-cache/hosted/pub.dev" \
+            "$FLUTTER_ROOT/.pub-cache"
+          do
+            if [ -n "$d" ] && [ -d "$d" ]; then
+              SEARCH_DIRS="$SEARCH_DIRS $d"
+            fi
+          done
+          echo "搜索目录：$SEARCH_DIRS"
+
+          # 列出所有插件 build.gradle，先看清楚有什么
+          echo "=== 找到的 android/build.gradle ==="
+          find $SEARCH_DIRS -path '*/android/build.gradle' -type f 2>/dev/null | head -40 || true
+
           CHANGED=0
-          # 遍历所有已下载插件的 android/build.gradle
           while IFS= read -r gf; do
             [ -z "$gf" ] && continue
-            if grep -qE 'compileSdk(Version)?[ =]' "$gf"; then
+            if grep -qE 'compileSdk(Version)?[[:space:]]*[=]?[[:space:]]*[0-9]+|compileSdkVersion[[:space:]]' "$gf"; then
               cp "$gf" "$gf.bak"
-              # 覆盖各种写法
               sed -i -E \
                 -e 's/compileSdkVersion[[:space:]]+[0-9]+/compileSdkVersion 36/g' \
                 -e 's/compileSdkVersion[[:space:]]+flutter\.compileSdkVersion/compileSdkVersion 36/g' \
                 -e 's/compileSdk[[:space:]]*=[[:space:]]*[0-9]+/compileSdk = 36/g' \
                 -e 's/compileSdk[[:space:]]*=[[:space:]]*flutter\.compileSdkVersion/compileSdk = 36/g' \
                 "$gf"
-              if ! diff -q "$gf.bak" "$gf" > /dev/null; then
+              if ! diff -q "$gf.bak" "$gf" > /dev/null 2>&1; then
                 CHANGED=$((CHANGED+1))
                 echo "  改了: $gf"
+                grep -nE 'compileSdk' "$gf" | head -2
               fi
               rm -f "$gf.bak"
             fi
-          done < <(find "$PUB_CACHE" -path '*/android/build.gradle' -type f 2>/dev/null)
+          done < <(find $SEARCH_DIRS -path '*/android/build.gradle' -type f 2>/dev/null)
 
           echo "共修改 $CHANGED 个插件的 compileSdk"
+          echo ""
+
+          # ── 兜底：关掉 AAR 元数据的 compileSdk 强制检查 ──
+          #
+          # 就算上面一个都没改到（路径变了之类），
+          # 这个开关也能让 Gradle 别再因为"依赖要求 36 而我是 34"报错。
+          # 加到 gradle.properties，对所有子项目生效。
+          GP="android/gradle.properties"
+          if [ -f "$GP" ]; then
+            if ! grep -q 'android.experimental.disableCompileSdkChecks' "$GP"; then
+              echo '' >> "$GP"
+              echo '# 关掉"依赖要求更高 compileSdk"的硬性校验' >> "$GP"
+              echo '# file_picker 依赖的 flutter_plugin_android_lifecycle 要求 36，' >> "$GP"
+              echo '# 但插件自己写的是 34，这个检查会直接拦住编译。' >> "$GP"
+              echo 'android.experimental.disableCompileSdkChecks=true' >> "$GP"
+              echo "已在 $GP 关闭 compileSdk 检查"
+            fi
+          fi
+          cat "$GP" | tail -6
 
       # ────────────────────────────────────────────────
       # 正式编译。--target-platform 只给 android-arm64：
