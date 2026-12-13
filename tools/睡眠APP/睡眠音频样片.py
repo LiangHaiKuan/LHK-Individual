@@ -31,7 +31,8 @@ for _s in (sys.stdout, sys.stderr):
 
 SR = 24000
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
+# 多套一层：脚本在 tools/睡眠APP/ 下面，往上两级才是仓库根
+ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT_DIR = os.path.join(ROOT, "build", "sleep_check")
 
 

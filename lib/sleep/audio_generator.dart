@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 
@@ -140,7 +141,7 @@ class AudioGenerator {
     final WavBuilder wav = WavBuilder(targetSampleRate);
     for (final ScriptLine line in lines) {
       final Int16List pcm = cache[line.text] ?? Int16List(0);
-      final ChannelStyle.Gains g = style.gainsFor(line.side);
+      final Gains g = style.gainsFor(line.side);
 
       if (pcm.isNotEmpty) {
         // 弱势那一轨延后 delayMs 毫秒，制造方向感（Haas 效应）
@@ -334,14 +335,20 @@ class ChannelStyle {
     weakGain: 0.0,
     delayMs: 0,
   );
+}
 
-  class Gains {
-    const Gains({required this.left, required this.right});
-    final double left;
-    final double right;
+/// 某个侧向对应的左右增益。
+///
+/// 注意：这个类必须放在**顶层**，不能写在 ChannelStyle 里面。
+/// Dart 不支持嵌套类（写里面会报 "Classes can't be declared inside
+/// other classes"）。
+class Gains {
+  const Gains({required this.left, required this.right});
 
-    @override
-    String toString() =>
-        'L=${left.toStringAsFixed(2)} R=${right.toStringAsFixed(2)}';
-  }
+  final double left;
+  final double right;
+
+  @override
+  String toString() =>
+      'L=${left.toStringAsFixed(2)} R=${right.toStringAsFixed(2)}';
 }

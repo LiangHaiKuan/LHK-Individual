@@ -186,6 +186,10 @@ PcmData parseWav(Uint8List bytes) {
   int? dataLength;
 
   int p = 12;
+  // p + 8 <= length 保证能读到"块id + 块长度"，但 tag(p) 还要再读 4 字节，
+  // 用 p + 8：每个块头是「4字节 id + 4字节长度」。
+  // tag(p) 读的是 p..p+4，p+8 保证了这 4 字节一定在范围内。
+  // （别写成 p + 12 —— data 块头正好贴在文件末尾时会被漏掉。）
   while (p + 8 <= bytes.length) {
     final String id = tag(p);
     final int size = bd.getUint32(p + 4, Endian.little);
@@ -195,11 +199,10 @@ PcmData parseWav(Uint8List bytes) {
       fmtOffset = body;
     } else if (id == 'data') {
       dataOffset = body;
-      dataLength = size;
       // 有些引擎把 data 的 size 写成 0 或写得比实际大，
       // 这两种都要兜住，否则要么读到空、要么越界崩。
       final int avail = bytes.length - body;
-      if (dataLength <= 0 || dataLength > avail) dataLength = avail;
+      dataLength = (size <= 0 || size > avail) ? avail : size;
     }
     // 块长度是奇数时后面补 1 字节对齐
     p = body + size + (size.isOdd ? 1 : 0);
@@ -209,10 +212,19 @@ PcmData parseWav(Uint8List bytes) {
   if (fmtOffset == null) throw const FormatException('找不到 fmt 块');
   if (dataOffset == null) throw const FormatException('找不到 data 块');
 
-  final int audioFormat = bd.getUint16(fmtOffset, Endian.little);
-  final int channels = bd.getUint16(fmtOffset + 2, Endian.little);
-  final int sampleRate = bd.getUint32(fmtOffset + 4, Endian.little);
-  final int bitsPerSample = bd.getUint16(fmtOffset + 14, Endian.little);
+  // 存成 final 局部变量，让类型提升真正生效。
+  //
+  // 上面那两个变量是在 while 循环里被反复赋值的，Dart 的类型提升
+  // 对"被闭包/循环改过的可空局部变量"很保守，检查完 null 之后
+  // 到后面用时又退化回 int? 了。复制一份 final 是最干净的写法。
+  final int fmtStart = fmtOffset;
+  final int dataStart = dataOffset;
+  final int dataLen = dataLength ?? 0;
+
+  final int audioFormat = bd.getUint16(fmtStart, Endian.little);
+  final int channels = bd.getUint16(fmtStart + 2, Endian.little);
+  final int sampleRate = bd.getUint32(fmtStart + 4, Endian.little);
+  final int bitsPerSample = bd.getUint16(fmtStart + 14, Endian.little);
 
   if (channels <= 0 || channels > 2) {
     throw FormatException('不支持的声道数：$channels');
@@ -226,11 +238,11 @@ PcmData parseWav(Uint8List bytes) {
 
   Int16List samples;
   if (isFloat && bitsPerSample == 32) {
-    samples = _decodeFloat32(bytes, dataOffset, dataLength, bd);
+    samples = _decodeFloat32(bytes, dataStart, dataLen, bd);
   } else if (bitsPerSample == 16) {
-    samples = _decodeInt16(bytes, dataOffset, dataLength);
+    samples = _decodeInt16(bytes, dataStart, dataLen);
   } else if (bitsPerSample == 8) {
-    samples = _decodeUint8(bytes, dataOffset, dataLength);
+    samples = _decodeUint8(bytes, dataStart, dataLen);
   } else {
     throw FormatException('不支持的位深：$bitsPerSample（audioFormat=$audioFormat）');
   }

@@ -35,6 +35,11 @@ for _s in (sys.stdout, sys.stderr):
 
 SAMPLE_RATE = 24000
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+# 多套一层：脚本在 tools/睡眠APP/ 下面，往上两级才是仓库根
+ROOT = os.path.dirname(os.path.dirname(HERE))
+DEFAULT_OUT = os.path.join(ROOT, "build", "sleep_check")
+
 
 def add_pcm(builder, pcm, gain_l=1.0, gain_r=1.0, delay_l_ms=0.0,
             delay_r_ms=0.0, fade_ms=8):
@@ -113,7 +118,7 @@ def analyze_left_right(frames):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join("build", "sleep_check"))
+    ap.add_argument("--out", default=DEFAULT_OUT)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 

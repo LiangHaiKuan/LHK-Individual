@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../debug/log_bus.dart';
 import 'audio_generator.dart';
@@ -81,6 +82,50 @@ class _SleepPageState extends State<SleepPage> {
         });
       }
     });
+    _loadPrefs();
+  }
+
+  // ── 参数持久化 ──
+  //
+  // 为什么要存：这几项是"调一次、用很久"的个人偏好。
+  // 如果每次打开 App 都回到默认值，你每天躺下都要重新点一遍，
+  // 半夜摸黑点错一次就想砸手机。存下来之后，打开就是上次的设定。
+  static const String _kLines = 'sleep_lines_per_side';
+  static const String _kGap = 'sleep_gap_seconds';
+  static const String _kMinutes = 'sleep_minutes';
+  static const String _kStyle = 'sleep_style_preset';
+  static const String _kReminder = 'sleep_with_reminder';
+
+  Future<void> _loadPrefs() async {
+    try {
+      final SharedPreferences p = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _linesPerSide = p.getInt(_kLines) ?? _linesPerSide;
+        _gapSeconds = p.getInt(_kGap) ?? _gapSeconds;
+        _minutes = p.getInt(_kMinutes) ?? _minutes;
+        _stylePreset = p.getInt(_kStyle) ?? _stylePreset;
+        _withReminder = p.getBool(_kReminder) ?? _withReminder;
+      });
+      L.d('PLAY', '读取偏好：每侧$_linesPerSide句 停$_gapSeconds秒 '
+          '$_minutes分 强度$_stylePreset 提醒$_withReminder');
+    } catch (e) {
+      // 读不到就用默认值，不影响能听
+      L.w('PLAY', '读取偏好失败，用默认值', e);
+    }
+  }
+
+  Future<void> _savePrefs() async {
+    try {
+      final SharedPreferences p = await SharedPreferences.getInstance();
+      await p.setInt(_kLines, _linesPerSide);
+      await p.setInt(_kGap, _gapSeconds);
+      await p.setInt(_kMinutes, _minutes);
+      await p.setInt(_kStyle, _stylePreset);
+      await p.setBool(_kReminder, _withReminder);
+    } catch (e) {
+      L.w('PLAY', '保存偏好失败', e);
+    }
   }
 
   @override
@@ -359,7 +404,10 @@ class _SleepPageState extends State<SleepPage> {
           value: _linesPerSide,
           options: const <int>[1, 2, 3],
           display: (int v) => '$v 句',
-          onPick: (int v) => setState(() => _linesPerSide = v),
+          onPick: (int v) {
+            setState(() => _linesPerSide = v);
+            _savePrefs();
+          },
         ),
         const SizedBox(height: 10),
         _row<int>(
@@ -367,15 +415,21 @@ class _SleepPageState extends State<SleepPage> {
           value: _gapSeconds,
           options: _gapOptions,
           display: (int v) => '$v 秒',
-          onPick: (int v) => setState(() => _gapSeconds = v),
+          onPick: (int v) {
+            setState(() => _gapSeconds = v);
+            _savePrefs();
+          },
         ),
         const SizedBox(height: 10),
         _row<int>(
           label: '时长',
           value: _minutes,
           options: _minuteOptions,
-          display: (int v) => v >= 10 ? '$v 分' : '$v 分',
-          onPick: (int v) => setState(() => _minutes = v),
+          display: (int v) => '$v 分',
+          onPick: (int v) {
+            setState(() => _minutes = v);
+            _savePrefs();
+          },
         ),
         const SizedBox(height: 10),
         _row<int>(
@@ -383,7 +437,10 @@ class _SleepPageState extends State<SleepPage> {
           value: _stylePreset,
           options: const <int>[0, 1, 2],
           display: (int v) => _styleNames[v],
-          onPick: (int v) => setState(() => _stylePreset = v),
+          onPick: (int v) {
+            setState(() => _stylePreset = v);
+            _savePrefs();
+          },
         ),
         const SizedBox(height: 14),
         Row(
@@ -393,7 +450,10 @@ class _SleepPageState extends State<SleepPage> {
             const Spacer(),
             Switch(
               value: _withReminder,
-              onChanged: (bool v) => setState(() => _withReminder = v),
+              onChanged: (bool v) {
+                setState(() => _withReminder = v);
+                _savePrefs();
+              },
               // 用 activeColor / inactiveThumbColor：这三个参数从 Flutter 2.x
               // 就存在，比 3.31 才有的 activeThumbColor 稳妥得多。
               activeColor: const Color(0xFF7C8CA8),
