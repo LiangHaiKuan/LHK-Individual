@@ -111,7 +111,8 @@ class _SleepPageState extends State<SleepPage> {
           '$_minutes分 强度$_stylePreset 提醒$_withReminder');
     } catch (e) {
       // 读不到就用默认值，不影响能听
-      L.w('PLAY', '读取偏好失败，用默认值', e);
+      // 注意：L.w 只接受 (tag, msg) 两个参数，要带异常就用 L.e 或者拼进字符串
+      L.w('PLAY', '读取偏好失败，用默认值：$e');
     }
   }
 
@@ -124,7 +125,7 @@ class _SleepPageState extends State<SleepPage> {
       await p.setInt(_kStyle, _stylePreset);
       await p.setBool(_kReminder, _withReminder);
     } catch (e) {
-      L.w('PLAY', '保存偏好失败', e);
+      L.w('PLAY', '保存偏好失败：$e');
     }
   }
 
