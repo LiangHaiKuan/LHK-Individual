@@ -362,3 +362,15 @@ jobs:
           draft: false
           prerelease: true
           fail_on_unmatched_files: true
+
+      - name: 功能分支：清掉旧附件（只留最近 1 个）
+        if: ${{ github.event_name == 'push' && github.ref_name != 'main' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 分支包只留最新一个：每次改完你都装最新的那个，
+          # 旧的留着只会让你在手机上传错。
+          # （这个脚本之前对中文 tag 会 404，已修。）
+          python3 .github/scripts/clean_release_assets.py \
+            --repo "${{ github.repository }}" \
+            --tag "branch-${{ github.ref_name }}" --keep 1

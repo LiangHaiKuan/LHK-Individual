@@ -23,7 +23,16 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+
+# 统一 stdout 编码，别让中文 tag（如 branch-睡眠APP）在 Windows 终端上炸掉。
+# 之前跑这个脚本会报 UnicodeEncodeError 'ascii' codec，就是这个原因。
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 API = "https://api.github.com"
 
@@ -70,7 +79,11 @@ def main() -> int:
         return 0
 
     # 找 release
-    rel = req("%s/repos/%s/releases/tags/%s" % (API, args.repo, args.tag), token)
+    #
+    # tag 一定要 URL 编码：分支 tag 可能是中文（branch-睡眠APP），
+    # 直接拼进 URL 会发出去一堆裸字节，GitHub 直接 404。
+    rel = req("%s/repos/%s/releases/tags/%s"
+              % (API, args.repo, urllib.parse.quote(args.tag)), token)
     if not rel:
         print("[clean] 找不到 release %s，跳过" % args.tag)
         return 0
