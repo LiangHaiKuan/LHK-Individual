@@ -123,6 +123,8 @@ class WidgetLocator {
     try {
       final HitTestResult result = HitTestResult();
       WidgetsBinding.instance.hitTestInView(result, position, _viewId);
+
+      // 快路：debug 包里每个 RenderObject 都记着创建它的 Element
       for (final HitTestEntry entry in result.path) {
         final HitTestTarget target = entry.target;
         if (target is RenderObject) {
@@ -132,10 +134,38 @@ class WidgetLocator {
           }
         }
       }
+
+      // 慢路：release 包没有 debugCreator，就按 renderObject 反查一遍元素树。
+      // 只在长按 5 秒时走一次（几千个节点，几十毫秒），不影响正常使用。
+      for (final HitTestEntry entry in result.path) {
+        final HitTestTarget target = entry.target;
+        if (target is RenderObject) {
+          final Element? found = _findByRenderObject(target);
+          if (found != null) return found;
+        }
+      }
     } catch (e, s) {
       L.e('LOC', '命中测试失败：$e', null, s);
     }
     return null;
+  }
+
+  /// 从根节点往下找「这个 RenderObject 属于哪个 Element」。
+  Element? _findByRenderObject(RenderObject target) {
+    Element? found;
+    void visit(Element e) {
+      if (found != null) return;
+      if (identical(e.renderObject, target)) {
+        found = e;
+        return;
+      }
+      e.visitChildElements(visit);
+    }
+
+    final Element? root = WidgetsBinding.instance.rootElement;
+    if (root == null) return null;
+    visit(root);
+    return found;
   }
 
   String _buildReport(Element? el, Offset pos) {
