@@ -1,152 +1,165 @@
 #!/usr/bin/env python3
-"""把 tools/ 下的 .bat/.cmd 统一成「中文能正常显示、绝不闪退」的样子。
+r"""检查/修正本工程所有脚本文件的编码。
 
-为什么是 GBK，而不是 UTF-8（这是实测定论，别再改回去）
------------------------------------------------------
-中文 Windows 的 cmd.exe 在**加载整个批处理文件**时就按当前代码页
-（默认 936 / GBK）解码了所有字节。文件里写的 `chcp 65001` 要到执行
-那一行才生效，此时整个文件早就按 GBK 解码完了 —— 所以：
-
-| 文件编码 | 文件里有 chcp 65001 | echo 中文 | 结果 |
+规则（详见 README 第五节第 0 条）
+--------------------------------
+| 文件 | 编码 | 换行 | 为什么 |
 |---|---|---|---|
-| GBK   | 没有（代码页 936） | 正常 | ✅ 正确方案 |
-| GBK   | 有                | 乱码 | ✘ 文件是 GBK，控制台却按 UTF-8 解 |
-| UTF-8 | 有                | 部分正常部分错位 | ✘ 长短不一的字会把字节切断 |
-| UTF-8 | 没有              | 错位、报 "'ho' 不是内部命令" | ✘ 最典型的闪退 |
-
-**所以：文件存 GBK(ANSI)，代码页保持 936，不要往 bat 里塞 chcp 65001。**
-
-至于 Python 输出 emoji 变方框，那是在 Python 进程里解决的（见
-logview.py 的 _fix_console_encoding），跟 bat 的编码无关。
+| .bat / .cmd | **纯 ASCII** | CRLF | cmd 按字节偏移解析批处理，中文会让命令错位 |
+| .ps1        | **UTF-8 带 BOM** | CRLF | PowerShell 5.1 没 BOM 会按 GBK 读，中文乱码 |
+| .py         | UTF-8 | LF | 自己内部纠正输出编码 |
 
 用法
 ----
-    python tools/_fix_bat.py            # 修全部
-    python tools/_fix_bat.py --check    # 只检查（CI 里用，不合格就报错）
+    python tools/_fix_bat.py            # 自动修正
+    python tools/_fix_bat.py --check    # 只检查，不合格时退出码 1（可进 CI）
 """
 from __future__ import annotations
 
 import glob
-import io
 import os
-import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# GBK 编不进去的字符，统一换成安全写法
-REPLACEMENTS = {
-    "\u2192": "->",      # →
-    "\u2190": "<-",      # ←
-    "\u2605": "*",       # ★
-    "\u2606": "*",       # ☆
-    "\u2714": "v",       # ✔
-    "\u2716": "x",       # ✖
-    "\u2705": "[OK]",    # ✅
-    "\u274c": "[X]",     # ❌
-    "\u2026": "...",     # …
-    "\ufe0f": "",        # 变体选择符
-}
+# bat 的 echo 行里这些符号会被 cmd 当特殊字符，可能"凭空造文件"
+# （`echo → xxx` 里的 → 等同 >，会把文字写进名为 xxx 的文件）
+RISKY_IN_ECHO = ["\u2192", "\u2190", "\u2191", "\u2193", "|"]
 
 
-def analyze(path: str) -> dict:
+def analyze_bat(path: str) -> dict:
     raw = open(path, "rb").read()
-    text = None
-    enc = None
-    try:
-        text = raw.decode("gbk")
-        enc = "gbk"
-    except UnicodeDecodeError:
-        text = raw.decode("utf-8-sig", errors="replace")
-        enc = "utf-8"
-
     return {
         "raw": raw,
-        "text": text,
-        "encoding": enc,
-        "bom": raw[:3] == b"\xef\xbb\xbf",
-        "crlf_only": raw.count(b"\r\n") == raw.count(b"\n"),
-        "has_bad_chcp": bool(re.search(r"^\s*chcp\s+65001", text, re.M | re.I)),
-        "has_paren_if": bool(re.search(r"^\s*if\s*[\(\s].*\)\s*$", text, re.M | re.I)),
+        "ascii_ok": not any(b > 127 for b in raw),
+        "bare_lf": raw.count(b"\n") - raw.count(b"\r\n"),
     }
 
 
-def fix_one(path: str, check_only: bool = False) -> tuple[bool, str]:
-    info = analyze(path)
-    text = info["text"]
+def fix_bat(path: str, check_only: bool) -> tuple[bool, str]:
+    info = analyze_bat(path)
+    problems = []
+    if not info["ascii_ok"]:
+        problems.append("含非 ASCII 字符")
+    if info["bare_lf"]:
+        problems.append("有裸 LF")
 
-    # 1) 替换 GBK 编不了的字符
-    for k, v in REPLACEMENTS.items():
-        text = text.replace(k, v)
+    if not problems:
+        return True, "OK"
 
-    # 2) 去掉 chcp 65001（它和 GBK 文件是冲突的）
-    text = re.sub(r"^[ \t]*chcp\s+65001[^\n]*\n", "", text, flags=re.M | re.I)
+    if check_only:
+        return False, "；".join(problems) + "（中文请移到 lhk.ps1）"
 
-    # 3) 统一换行
+    text = info["raw"].decode("ascii", errors="replace")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     if not text.endswith("\n"):
         text += "\n"
-
-    try:
-        out = text.replace("\n", "\r\n").encode("gbk")
-    except UnicodeEncodeError as e:
-        bad = text[e.start:e.end]
-        return False, "有 GBK 编不了的字符 %r（位置 %d），请手改" % (bad, e.start)
-
-    problems = []
-    if info["bom"]:
-        problems.append("有 BOM")
-    if info["encoding"] != "gbk":
-        problems.append("不是 GBK")
-    if not info["crlf_only"]:
-        problems.append("有裸 LF（会闪退）")
-    if info["has_bad_chcp"]:
-        problems.append("含 chcp 65001（会和 GBK 文件打架，导致乱码）")
-    if info["has_paren_if"]:
-        problems.append("用了 if(...) 括号块（出错难查，建议改 goto 标签）")
-
-    if check_only:
-        if problems:
-            return False, "；".join(problems)
-        return True, "OK"
-
-    if info["raw"] == out:
-        if info["has_paren_if"]:
-            return True, "编码已合格（提示：有 if(...) 括号块，建议改 goto）"
-        return True, "已是 GBK + CRLF，无需改动"
-
+    out = text.replace("\n", "\r\n").encode("ascii", errors="ignore")
     with open(path, "wb") as f:
         f.write(out)
 
-    note = "已重写为 GBK + CRLF"
-    if info["encoding"] != "gbk":
-        note += "（原编码 %s）" % info["encoding"]
-    if info["has_bad_chcp"]:
-        note += "，已移除 chcp 65001"
-    return True, note
+    bad_lines = [
+        (i + 1, ln)
+        for i, ln in enumerate(info["raw"].decode("utf-8", "replace").split("\n"))
+        if any(ord(ch) > 127 for ch in ln)
+    ]
+    msg = "已转 ASCII + CRLF"
+    if bad_lines:
+        msg += "；但以下行含中文，需人工搬到 lhk.ps1："
+        for n, ln in bad_lines[:5]:
+            msg += "\n        第 %d 行: %s" % (n, ln.strip()[:60])
+    return True, msg
+
+
+def analyze_ps1(path: str) -> dict:
+    raw = open(path, "rb").read()
+    return {
+        "raw": raw,
+        "has_bom": raw[:3] == b"\xef\xbb\xbf",
+        "bare_lf": raw.count(b"\n") - raw.count(b"\r\n"),
+    }
+
+
+def fix_ps1(path: str, check_only: bool) -> tuple[bool, str]:
+    info = analyze_ps1(path)
+    problems = []
+    if not info["has_bom"]:
+        problems.append("缺 UTF-8 BOM（PowerShell 5.1 会按 GBK 读，中文乱码）")
+    if info["bare_lf"]:
+        problems.append("有裸 LF")
+
+    if not problems:
+        return True, "OK"
+
+    if check_only:
+        return False, "；".join(problems)
+
+    body = info["raw"]
+    if body[:3] == b"\xef\xbb\xbf":
+        body = body[3:]
+    text = body.decode("utf-8", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.endswith("\n"):
+        text += "\n"
+    out = b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(out)
+    return True, "已补 BOM + CRLF"
+
+
+def scan_risky(path: str) -> list[str]:
+    """找出 bat 里 echo 行可能被 cmd 误解析的符号。"""
+    raw = open(path, "rb").read()
+    text = raw.decode("ascii", errors="replace")
+    hits = []
+    for i, ln in enumerate(text.split("\n"), 1):
+        low = ln.strip().lower()
+        if not low.startswith("echo"):
+            continue
+        for ch in RISKY_IN_ECHO:
+            if ch in ln:
+                hits.append("第 %d 行含 %r: %s" % (i, ch, ln.strip()[:60]))
+                break
+    return hits
 
 
 def main() -> int:
     check_only = "--check" in sys.argv
-    files = sorted(
+    bad = 0
+
+    print("-- .bat / .cmd  (should be pure ASCII + CRLF) --")
+    bats = sorted(
         glob.glob(os.path.join(HERE, "*.bat")) + glob.glob(os.path.join(HERE, "*.cmd"))
     )
-    if not files:
-        print("没找到 bat/cmd 文件")
-        return 0
-
-    bad = 0
-    for p in files:
-        ok, msg = fix_one(p, check_only=check_only)
+    for p in bats:
+        ok, msg = fix_bat(p, check_only)
         print(("  OK   " if ok else "  FAIL ") + os.path.basename(p).ljust(22) + msg)
         if not ok:
             bad += 1
 
     print()
+    print("-- .ps1  (should be UTF-8 with BOM + CRLF) --")
+    ps1s = sorted(glob.glob(os.path.join(HERE, "*.ps1")))
+    for p in ps1s:
+        ok, msg = fix_ps1(p, check_only)
+        print(("  OK   " if ok else "  FAIL ") + os.path.basename(p).ljust(22) + msg)
+        if not ok:
+            bad += 1
+
+    risky = []
+    for p in bats:
+        risky += [(os.path.basename(p), h) for h in scan_risky(p)]
+    if risky:
+        print()
+        print("-- warning: risky characters in echo lines --")
+        for name, h in risky[:10]:
+            print("  %s  %s" % (name.ljust(20), h))
+
+    print()
     if bad:
-        print("有 %d 个文件不合格，见上面的原因。" % bad)
+        print("%d file(s) failed." % bad)
         return 1
-    print("全部合格：GBK(ANSI) + CRLF，中文 Windows 的 cmd 能正常显示中文。")
+    print("All good: bat is pure ASCII, ps1 has BOM, line endings are CRLF.")
     return 0
 
 

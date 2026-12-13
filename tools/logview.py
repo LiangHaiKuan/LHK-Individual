@@ -36,71 +36,103 @@ import time
 
 # ──────────────────────────── 控制台编码 ────────────────────────────
 #
-# 这块专门治「有的行正常、个别行冒出口字方框」。
+# 这块专治「中文/emoji 变问号、方框、满屏乱码」。踩过的坑全在这，别乱改。
 #
-# 原因：中文 Windows 的 cmd 默认代码页 936（GBK）。Python 启动时会拿这个
-# 代码页当 stdout 编码，于是：
-#   - 汉字正常（GBK 有汉字）；
-#   - 但 GBK 里没有的字符（emoji、生僻符号、Flutter 偶尔吐的特殊字符）
-#     会被替换成 "?" 或口字方框；
-#   - 而且默认 errors='replace' 属于"静默丢字符"，你看到的正是这个。
+# 真实原因（实测，不是猜的）
+# -------------------------
+# 中文 Windows 的 cmd 代码页是 936（GBK）。而 Python 的输出编码由三件事决定：
+#   1. 控制台代码页（GetConsoleOutputCP）
+#   2. 环境变量 PYTHONUTF8 / PYTHONIOENCODING   ← 元凶
+#   3. 是否被重定向到文件/管道
 #
-# 正确做法：先看控制台**实际**用的是什么编码，然后让 stdout 用同一种，
-# 并把编不了的字符降级成看得懂的写法（比如 emoji -> "*"），而不是方框。
+# 你机器上有个全局 `PYTHONUTF8=1`，于是 Python 按 UTF-8 吐字节，
+# cmd 却按 GBK 解释 → **满屏乱码，连中文都没有**。
+# 而 bat 里 `set PYTHONUTF8=0` 只管那一个 bat 的子进程，
+# 从别处（IDE、终端、别的脚本）跑就绕过去了 —— 所以必须修在 Python 里。
 #
-# 注意：**不要**在这里把代码页切成 65001。因为 bat 文件本身是 GBK，
-# 一切 65001 就会让 bat 里的中文全乱（实测过）。bat 那边也不要加 chcp。
+# 解决办法（强制定死，不看环境变量脸色）
+# -------------------------------------
+#   1. 先用 __stdout__（原始流）判断到底是控制台还是文件；
+#   2. 是控制台：把代码页和 stdout 编码**同时**切成同一个值，两者必须一致，
+#      否则一定乱码。默认切 UTF-8（65001），因为 emoji 只有它能表示；
+#   3. 被重定向到文件：直接写 UTF-8，文件永远是对的；
+#   4. 编不出来的字符降级成可读替代（[OK]/*），不吐方框。
 
 _ENCODING_FIXED = False
 
-# GBK 编不了的常见字符 -> 可显示替代。宁可难看一点，也不要一堆方框。
+# 控制台最终用哪种编码。True=UTF-8(65001)，False=跟随系统(GBK)
+# 用 UTF-8 的理由：只有它能同时表示中文和 emoji，且现代 Windows 10/11 都支持。
+_WANT_UTF8 = os.name == "nt"
+
+# 编不出目标编码的字符 -> 可读替代。宁可难看一点，也不要一堆方框。
 _SAFE_FALLBACK = {
-    "\u2705": "[OK]",   # ✅
-    "\u274c": "[X]",    # ❌
-    "\u2714": "v",      # ✔
-    "\u2716": "x",      # ✖
-    "\u26a0": "!",      # ⚠
-    "\u2605": "*",      # ★
-    "\u2606": "*",      # ☆
-    "\u2026": "...",    # …
+    "\u2705": "[OK]",   # 勾
+    "\u274c": "[X]",    # 叉
+    "\u2714": "v",
+    "\u2716": "x",
+    "\u26a0": "!",
+    "\u2605": "*",
+    "\u2606": "*",
+    "\u2026": "...",
     "\ufe0f": "",       # 变体选择符
-    "\u270b": "",       # ✋
-    "\u2b50": "*",      # ⭐
+    "\u270b": "",
+    "\u2b50": "*",
+    "\u2192": "->",
+    "\u2190": "<-",
 }
 
 
-def _console_encoding() -> str:
-    """问 Windows：这个控制台现在用的什么代码页。"""
+def _is_real_console() -> bool:
+    """判断输出是不是真的接在控制台上（而不是被重定向到文件/管道）。"""
+    try:
+        stream = getattr(sys, "__stdout__", None) or sys.stdout
+        return bool(stream.isatty())
+    except Exception:
+        return False
+
+
+def _target_encoding() -> str:
+    """决定最终该用哪种编码。"""
     if os.name != "nt":
-        return (sys.stdout.encoding or "utf-8")
+        return "utf-8"
+    if not _is_real_console():
+        # 重定向到文件：一律 UTF-8。文件不需要迁就代码页。
+        return "utf-8"
+    if _WANT_UTF8:
+        return "utf-8"
+    # 不想要 UTF-8 时跟随系统代码页
     try:
         import ctypes
 
         cp = ctypes.windll.kernel32.GetConsoleOutputCP()
-        if cp == 65001:
-            return "utf-8"
         if cp == 936:
             return "gbk"
         if cp:
             return "cp%d" % cp
     except Exception:
         pass
-    return (sys.stdout.encoding or "utf-8")
+    return "utf-8"
 
 
 def _fix_console_encoding() -> None:
-    """让 stdout 跟上控制台代码页，开启 ANSI 颜色，并装一个降级过滤器。"""
+    """把控制台代码页和 stdout 编码强制对齐，开启 ANSI 颜色。"""
     global _ENCODING_FIXED
     if _ENCODING_FIXED:
         return
     _ENCODING_FIXED = True
 
-    # 1) 开 ANSI 颜色（Windows 10+ 需要显式打开 VT 处理）
-    if os.name == "nt":
+    target = _target_encoding()
+
+    if os.name == "nt" and _is_real_console():
         try:
             import ctypes
 
             k = ctypes.windll.kernel32
+            # ① 代码页：必须和下面的 encoding 一致，否则一定乱码
+            if target == "utf-8":
+                k.SetConsoleOutputCP(65001)
+                k.SetConsoleCP(65001)
+            # ② 打开 ANSI 颜色（Win10+ 需要显式开 VT 处理）
             handle = k.GetStdHandle(-11)
             mode = ctypes.c_uint32()
             if k.GetConsoleMode(handle, ctypes.byref(mode)):
@@ -108,18 +140,17 @@ def _fix_console_encoding() -> None:
         except Exception:
             pass
 
-    # 2) 让编码跟控制台一致（不要硬切 UTF-8，会把 GBK 的 bat 搞乱）
-    enc = _console_encoding()
+    # ③ 覆盖掉环境变量 PYTHONUTF8 / PYTHONIOENCODING 造成的影响
     for s in (sys.stdout, sys.stderr):
         try:
-            s.reconfigure(encoding=enc, errors="replace")
+            s.reconfigure(encoding=target, errors="replace")
         except Exception:
             pass
 
 
 def _safe(text: str, encoding: str | None = None) -> str:
     """把目标编码编不了的字符换成可读替代，绝不吐方框。"""
-    enc = encoding or _console_encoding()
+    enc = encoding or _target_encoding()
     try:
         text.encode(enc)
         return text
@@ -129,7 +160,6 @@ def _safe(text: str, encoding: str | None = None) -> str:
     for k, v in _SAFE_FALLBACK.items():
         text = text.replace(k, v)
 
-    # 剩下的实在编不了（生僻字、罕见 emoji），用 ? 收尾，但不要连成一片方框
     out = []
     for ch in text:
         try:

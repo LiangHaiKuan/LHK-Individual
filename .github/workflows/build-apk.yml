@@ -35,6 +35,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
+    # 发 Release 需要写权限；默认的 GITHUB_TOKEN 只读，这里显式提权
+    permissions:
+      contents: write
+
     # 注意：`secrets` 上下文不能直接写在 steps.if 里（GitHub 不允许，
     # 写了会解析失败）。所以先落到 job 级 env，再用 env.XXX 判断。
     env:
@@ -223,3 +227,39 @@ jobs:
           name: 调试基座-release-universal-apk
           path: build/app/outputs/flutter-apk/universal.apk
           retention-days: 90
+
+      # ────────────────────────────────────────────────
+      # 顺手更新「最新版」下载页（GitHub Release）
+      #
+      # 为什么加这一步：Artifacts 要登录才能下、还会过期。
+      # 挂到一个固定 tag（latest）的 Release 上，手机上收藏一个链接
+      # 就能随时点开下载，完全不用碰电脑。
+      #
+      # 只在 push 到 main 时做（手动跑 universal 时不覆盖 latest）。
+      # ────────────────────────────────────────────────
+      - name: 更新「最新版」下载页
+        if: ${{ github.event_name == 'push' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: 最新版（每次 main 编译自动更新）
+          body: |
+            ## ${{ env.APP_NAME }} — 最新构建 #${{ github.run_number }}
+
+            **手机直接点下面的 apk 就能下载安装，不用登录、不用开电脑。**
+
+            | 项 | 值 |
+            |---|---|
+            | 版本 | ${{ env.APP_VERSION }} |
+            | 构建号 | ${{ github.run_number }} |
+            | 架构 | arm64-v8a（新手机） |
+            | 包名 | ${{ env.APP_ORG }}.${{ env.APP_PKG }} |
+
+            这个页面每次 push 到 main 都会自动覆盖，永远是最新的一版。
+            要翻历史版本看右边 Releases 列表。
+
+            > 如果装的时候提示「签名不一致」，先卸载旧版再装一次，
+            > 之后就不会再出现（前提是配好了固定签名证书）。
+          files: build/app/outputs/flutter-apk/app-release.apk
+          prerelease: true
+          fail_on_unmatched_files: false

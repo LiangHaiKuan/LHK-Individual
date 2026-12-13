@@ -1,0 +1,177 @@
+name: 发布正式包（手机可直接下载）
+
+# 目的：把编译好的 APK 挂到一个**固定的下载页**上，手机上点链接就能装，
+# 不需要登录 GitHub、不需要开电脑、不需要 adb。
+#
+# 为什么需要这个（和 Artifacts 的区别）
+# ------------------------------------
+# Actions 里的 Artifacts：
+#   · 必须登录 GitHub 才能下
+#   · 30~90 天后过期
+#   · 链接一长串，手机上不好点
+#
+# GitHub Release：
+#   · 公开仓库的 Release 附件**谁都能下**，不用登录
+#   · 每发一次版本就是一个固定页面，链接好记
+#   · 过期时间可设很久（这里设 1 年）
+#
+# 所以手机端的姿势变成：收藏一个链接，点一下，下载，装。
+#
+# 触发方式（三种都行）
+# -------------------
+#   1. push 一个 tag，形如 v1.2.3
+#   2. Actions 页面手动 Run workflow
+#   3. 由「Build APK」成功后自动调用（见 build-apk.yml 末尾）
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '版本标签（如 v1.3.0），留空则用 app_identity.json 里的版本'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    env:
+      KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 安装 Flutter（stable）
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: 还原固定签名证书（配了 Secrets 才生效）
+        if: ${{ env.KS_B64 != '' }}
+        run: |
+          mkdir -p android_signing
+          printf '%s' "$KS_B64" | base64 -d > android_signing/release.jks
+          echo "✔ 已还原固定签名证书"
+
+      - name: 没配 Secrets 时退回缓存的 debug 证书
+        if: ${{ env.KS_B64 == '' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.android
+          key: android-debug-keystore-v4
+
+      - name: 安装图标依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          python3 -m pip install --quiet pillow
+
+      - name: 读取应用身份
+        run: python3 .github/scripts/read_identity.py
+
+      - name: 生成安卓工程
+        run: |
+          flutter create --platforms=android \
+            --org "$APP_ORG" \
+            --project-name "$APP_PKG" \
+            .
+
+      - name: 生成启动图标
+        run: python3 tools/make_icon.py --out build/app_icons
+
+      - name: 注入 Android 配置
+        run: python3 .github/scripts/inject_android.py
+
+      - name: 注入签名配置
+        run: |
+          if [ -f android_signing/release.jks ]; then
+            export KEYSTORE_PATH=android_signing/release.jks
+            python3 .github/scripts/inject_signing.py
+          else
+            echo "用默认 debug 签名"
+          fi
+
+      - name: 拉取依赖
+        run: flutter pub get
+
+      # 正式包同时给两个架构 —— 对外分发必须照顾老手机
+      - name: 编译（arm64 + armeabi-v7a）
+        run: |
+          flutter build apk --release \
+            --target-platform android-arm,android-arm64 \
+            --build-name="$APP_VERSION" \
+            --build-number=${{ github.run_number }} \
+            --dart-define=APP_ID="$APP_PKG" \
+            --dart-define=APP_NAME="$APP_NAME" \
+            --dart-define=APP_VERSION="$APP_VERSION" \
+            --dart-define=BRANCH=${{ github.ref_name }} \
+            --dart-define=BUILD_TAG=${{ github.run_number }} \
+            --dart-define=LOG_IN_RELEASE=true
+
+      - name: 检查产物
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          ls -lh "$APK"
+          echo "=== 架构 ==="
+          unzip -l "$APK" | grep -oE 'lib/[^/]+/' | sort -u
+          du -h "$APK"
+
+      - name: 起个友好的文件名
+        id: name
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="v${APP_VERSION}"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          SAFE=$(echo "$APP_NAME" | tr -d '[:space:]')
+          OUT="${SAFE}-${TAG}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "build/$OUT"
+          echo "file=build/$OUT" >> "$GITHUB_OUTPUT"
+          echo "标签: $TAG"
+          echo "文件: $OUT ($(du -h "build/$OUT" | cut -f1))"
+
+      - name: 创建 / 更新 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.name.outputs.tag }}
+          name: ${{ steps.name.outputs.tag }}
+          body: |
+            ## ${{ env.APP_NAME }} ${{ steps.name.outputs.tag }}
+
+            **手机直接点下面的 apk 就能下载安装，不用登录。**
+
+            | 项 | 值 |
+            |---|---|
+            | 版本 | ${{ env.APP_VERSION }} |
+            | 构建号 | ${{ github.run_number }} |
+            | 架构 | arm64-v8a + armeabi-v7a（新老手机都支持） |
+            | 包名 | ${{ env.APP_ORG }}.${{ env.APP_PKG }} |
+            | 编译时间 | ${{ github.event.repository.updated_at }} |
+
+            更新内容见仓库里的 `assets/changelog.md`，或 App 内「⋮ → 更新记录」。
+
+            > 安装时如果提示「签名不一致」，先卸载旧版再装。这是以前的包用了
+            > 另一张证书导致的，卸载一次之后就不会再出现。
+          files: ${{ steps.name.outputs.file }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          fail_on_unmatched_files: true
