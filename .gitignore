@@ -15,8 +15,14 @@ android/app/profile/
 android/app/release/
 android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 android/key.properties
+
+# ── 签名证书：等于家里的钥匙，绝不入库 ──
+# 云端从 GitHub Secrets 还原；本地放在 android_signing/ 也不会被提交
 *.jks
 *.keystore
+android_signing/
+key.properties
+build/keys/
 
 # 系统垃圾
 .DS_Store
@@ -25,19 +31,10 @@ Thumbs.db
 # 电脑端日志接收器的落盘目录（本地生成，不入库）
 # latest.log / latest.meta.json 每次跑「看日志.bat」都会重写，别提交
 tools/logs/
+tools/日志/
 __pycache__/
 *.pyc
-
-# 图标预览图（本机生成，云端会重新画）
-build/
 
 # ── 本地专用文档：含仓库密钥/流程，绝不入库 ──
 # 文件名以「禁止同步-」开头的一律排除；这条规则本身也是防线，别删
 禁止同步-*
-
-
-# 老日志目录（已迁到 tools/logs）
-tools/日志/
-
-# 老日志目录（已迁到 tools/logs）
-tools/日志/

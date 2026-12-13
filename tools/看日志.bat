@@ -1,5 +1,12 @@
 @echo off
-chcp 936 >nul
+rem ============================================================
+rem  手机日志接收器
+rem  本文件必须是 GBK(ANSI) + CRLF。改完运行 python tools\_fix_bat.py
+rem  PYTHONUTF8=0：让 Python 按系统代码页(GBK)输出，和 cmd 对得上
+rem ============================================================
+set "PYTHONUTF8=0"
+set "PYTHONIOENCODING="
+
 cd /d "%~dp0.."
 title 手机日志接收器
 
@@ -8,7 +15,8 @@ echo  ============================================================
 echo    手机日志接收器
 echo    - 手机和电脑连同一个 WiFi
 echo    - 手机上打开「调试基座」
-echo    - 这个窗口会自动找到手机，日志同时写进 tools\logs\latest.log
+echo    - 这个窗口会自动找手机，日志写进 tools\logs\latest.log
+echo    - AI 直接读那个文件就能看到现场
 echo    Ctrl+C 退出
 echo  ============================================================
 echo.

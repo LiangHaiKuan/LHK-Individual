@@ -3,186 +3,252 @@
 一个**只干一件事**的 Flutter 工程：**把手机上的问题，变成 AI 能读懂的日志**。
 以后每个新项目都从 `main` 拉分支往上盖，界面换成自己的，日志通道、自检、长按定位直接继承。
 
-> 目标：改代码 → 云端编译 → 装手机 → **不用数据线**就能在电脑和 AI 那边看到日志。
-> 本机不需要安装 Flutter / Android SDK / adb。
-
 ---
 
-## 一、基座里有什么
+## 一、这个工程怎么定位（先读这段，能省很多争论）
 
-| 模块 | 位置 | 作用 |
-|---|---|---|
-| 日志总线 | `lib/debug/log_bus.dart` | 收全部日志（含崩溃/未捕获异常），环形缓冲最近 3000 行 |
-| 心跳 | `lib/debug/heartbeat.dart` | 每秒一条，证明链路活着；调试页可暂停 |
-| 日志通道 | `lib/debug/log_server.dart` | 手机开 TCP 47820（占用自动换）服务 + UDP 47821 广播「我在这儿」 |
-| **长按定位** | `lib/debug/locator.dart` | 按住 3 秒复制控件文字；按住 5 秒输出控件链并复制，粘给 AI 就能定位源码 |
-| 日志页 | `lib/debug/log_page.dart` | 手机上直接看，可筛选/搜索/复制 |
-| 自检页 | `lib/pages/selftest_page.dart` | 逐项真跑：系统/IP/端口/回连/广播/存储/时钟/编译信息 |
-| 首页 | `lib/pages/home_page.dart` | **空白**，只有右上角「⋮」→ 调试 / 更新记录 |
-| 更新记录 | `lib/pages/changelog_page.dart` + `assets/changelog.md` | 每版改了什么 |
-| 电脑端接收器 | `tools/logview.py` | UDP 自动发现 + TCP 收日志 + 落盘 `tools/logs/latest.log` |
-| 应用身份 | `app_identity.json` | **名字/图标/包名只在这里改**，云端编译读它 |
+**这是研发自用基座，不是要上架的产品。** 由此定下三条硬规矩：
 
-**为什么不用 adb 看日志**：adb 要数据线、要驱动、要多套 adb 不打架，任一不满足就"时好时坏"。
-局域网日志不走 USB，换线、换口、换电脑都不影响。
-
-**为什么日志不走 UDP**：UDP 不重传，网络一忙就丢包乱序，最怕丢的正好是报错那行。
-UDP 只负责「让电脑找到手机」，数据一律走 TCP。
-
----
-
-## 二、目录：脚本都在 `tools\`
-
-```
-tools\
-  看日志.bat            日常就双击这个（一定要用这个，不要用 adb）
-  安装APK.bat           拖 apk 到它上面，或自动装「下载」里最新的
-  查看系统日志.bat      adb logcat，看崩溃栈时才用
-  装adb.bat             装/修复 platform-tools（会下到 E:\tools\platform-tools）
-  改APP名字图标.bat     交互式改名字和图标
-  logview.py            接收器本体（也可以命令行用）
-  make_icon.py          按 app_identity.json 画图标
-  set_app.py            改名字/图标/版本的命令行版（AI 用这个）
-  logs\                 日志落盘（不入库）
-     latest.log           ← **AI 读这个**
-     latest.meta.json     这一份是哪台设备、哪个版本
-```
-
-**bat 必须存成 ANSI(GBK) + CRLF**，存成 UTF-8 会被 cmd 读坏、窗口一闪就退。详见手册 §9。
-
----
-
-## 三、云端编译闭环
-
-| 步骤 | 做什么 | 在哪 |
-|---|---|---|
-| 1 | 改代码（`lib/`） | 本机 |
-| 2 | `git add -A && git commit && git push` | 本机 |
-| 3 | 等 5~8 分钟 | GitHub → Actions |
-| 4 | 下 APK | Actions → 本次运行 → Artifacts |
-| 5 | 装手机 | `tools\安装APK.bat`，或直接把 apk 传到手机点开 |
-| 6 | 看日志 | 双击 `tools\看日志.bat` |
-
-每次编译出**两个包**：
-
-| 产物 | 大小 | 什么时候用 |
-|---|---|---|
-| `<名字>-release.apk` | ~20 MB | **日常装这个** |
-| `<名字>-debug.apk` | ~40 MB | 要看完整崩溃栈时 |
-
-- 只打 **arm64-v8a**（现在所有手机都是这个），不含 x86/x86_64 —— 加了只会把包撑大几十 MB
-- 构建号用 GitHub 运行序号，**单调递增**，覆盖安装不用先卸载
-- 签名证书缓存在 Actions 里，同一份证书，所以签名也不变
-
----
-
-## 四、看日志
-
-1. 手机和电脑连**同一个 WiFi**。
-2. 打开 App（首页本来就是空白，别慌，右上角有「⋮」）。
-3. 电脑双击 **`tools\看日志.bat`** → 自动发现 → 出现「发现设备」就是通了。
-4. 广播被拦时：
-
-```bash
-python tools\logview.py --scan          # 扫整个网段找手机
-python tools\logview.py 192.168.1.23    # 直接指名
-```
-
-日志落在 `tools\logs\latest.log`，每 5 分钟切一个文件，只留最近 6 个（约 30 分钟）。
-
----
-
-## 五、长按定位（重点，改界面不再靠嘴描述）
-
-| 动作 | 结果 |
+| 规矩 | 原因 |
 |---|---|
-| 按住任意控件 **3 秒** | 它的文字进剪贴板（系统复制） |
-| 按住控件 **5 秒** | 控件类型、文字、尺寸、父级链进日志**并复制到剪贴板** |
+| **只出 release 包，不出 debug 包** | release 走 AOT，约 8 MB；debug 带 JIT 要 40 MB。本基座已有「崩溃落盘」，不需要为了看崩溃栈去装大包 |
+| **只打 arm64-v8a** | 现在调试用的都是新手机。加 `armeabi-v7a` 只会让包变大，下载安装都变慢 |
+| **永远不打 x86 / x86_64** | 手机没有 x86 CPU。加了纯属浪费几十 MB 流量 |
 
-5 秒复制出来的长这样：
+**"发布"在这个工程里有两个意思，别搞混：**
 
-```
-════════ 长按定位（5 秒）════════
-时间: 12:40:31.123
-坐标: (215, 780)
-控件: FilledButton
-文字: 「开始全部校准」
-尺寸: 320.0×48.0   左上角: (20,756)
-链条: FilledButton「开始全部校准」 ← Padding ← Column ← Card ← ListView ← ...
-搜法: 在 lib/ 里搜「开始全部校准」即可定位到源码
-```
+| 场景 | 架构 | 怎么出包 |
+|---|---|---|
+| **研发阶段**（日常调试、每次改完代码） | 只有 `arm64-v8a` | push 到 main 自动编译，Actions 里下 `调试基座-release-apk` |
+| **正式对外分发**（要照顾老手机） | `arm64-v8a` + `armeabi-v7a` | Actions → Run workflow → **勾上「对外分发」**，会多出一个 `...-universal-apk` |
 
-直接粘给 AI，它按「文字 + 控件链」去 `lib/` 里搜，不用再猜"左上角那个蓝按钮下面第二行"。
+换句话说：**默认就是研发模式，一个架构、一个包、下得快。**
+只有明确要发给别人用、且对方可能是老手机时，才手动勾一次 universal。
 
-原理：Flutter 的每个 RenderObject 在 debug 下都记着自己是哪个 Element 创建的，
-在按下的坐标上做一次命中测试就能反查整条控件链（官方 Inspector 也是这么干的，
-只是我们做成了"长按触发"，不用开 DevTools、不用连电脑）。
+> 关于「一边编译一边运行」（hot reload / JIT）：
+> 那需要本机装 Flutter SDK + Android Studio，走 `flutter run`。
+> 本工程**不做这条路**，也**不为此加任何配置**——全流程走云端编译。
 
 ---
 
-## 六、换名字 / 换图标（每个新项目都要做）
+## 二、装包不用再卸载了（这条最容易踩）
+
+如果你遇到：
+
+```
+INSTALL_FAILED_UPDATE_INCOMPATIBLE:
+Package com.lhk.rx_receiver signatures do not match previously installed version
+```
+
+**这不是版本号问题，是签名不一致。** Android 覆盖安装时会比对签名，
+只要老包和新包不是同一个证书签的，versionCode 再大也会拒绝。
+
+以前云端每次编译都在全新机器上重新生成 `debug.keystore`，所以每次签名都不同。
+现在有两种解法，**推荐第一种**：
+
+### 方案 A：固定签名证书（一劳永逸）
 
 ```bash
-python tools/set_app.py --name "扫码校准" --line1 扫码 --line2 校准 --bg "#0F9D58"
-python tools/set_app.py --bump            # 版本号 +0.1
-python tools/set_app.py --show            # 看当前配置
+# 1) 到仓库 Actions 页面，左边选「生成签名证书（跑一次就行）」→ Run workflow
+# 2) 跑完在 Artifacts 下载 signing-key，里面有 release.jks + README.txt
+# 3) 按 README.txt 把 4 个值贴进仓库 Secrets：
+#       Settings → Secrets and variables → Actions → New repository secret
+#         KEYSTORE_BASE64    = keystore.b64 的全部内容
+#         KEYSTORE_PASSWORD  = lhk123456
+#         KEY_ALIAS          = lhk
+#         KEY_PASSWORD       = lhk123456
+# 4) 再 push 一次，workflow 会自动检测到 Secrets 并用固定证书签名
 ```
 
-或者双击 `tools\改APP名字图标.bat`，一路回车式输入。
+配好之后：**签名永远不变，直接覆盖安装，永远不用卸载。**
 
-改的是 `app_identity.json`（唯一事实来源），云端编译时：
-读名字 → 改 manifest → 用 `make_icon.py` 画出全套尺寸图标（含 Android 8+ 自适应图标）→ 编译。
+> ⚠ `release.jks` 等于你家钥匙：不要提交进 Git（已被 `.gitignore` 排除），
+> 不要发群里。云端用的就是 Secrets 里那一份。
 
-**想换包名**（两个 App 同时装一台手机）：
+### 方案 B：不配 Secrets（默认，也够用）
+
+自动退回缓存的 `debug.keystore`（`actions/cache`，key `android-debug-keystore-v4`）。
+缓存命中时签名也稳定；只有缓存过期（7 天不用）才会重新生成，那一次需要卸载装一次。
+
+### 已经卡在"签名不匹配"怎么办
+
+老包是别的证书签的，只能**手工卸一次**，之后就走上面两条路，不会再冲突：
 
 ```bash
-python tools/set_app.py --name "电池校准" --package battery_cal --org com.lhk
+"E:\tools\platform-tools\adb.exe" uninstall com.lhk.rx_receiver
+# 或者手机上长按图标 → 卸载
 ```
 
 ---
 
-## 七、写代码怎么打日志
+## 三、日常怎么用
 
-```dart
-import 'debug/log_bus.dart';
+### 看日志（最常用）
 
-L.i('NET', '连上 192.168.1.9:47800');
-L.w('NET', '第 3 次重连');
-L.e('AUDIO', '解码失败', e, stack);
+```
+tools\看日志.bat          ← 双击这个
 ```
 
-`tag` 用 3~6 个大写字母：`BOOT` 启动 / `NET` 网络 / `UI` 界面 / `AUDIO` 音频 / `DATA` 数据 / `TEST` 测试 / `LOC` 定位
+它会自动发现手机、连上去、把日志同时显示在窗口里并写进：
 
-**别用 `print`**：只进系统控制台，不插线看不到。
+```
+tools\logs\latest.log        ← AI 读这个文件
+tools\logs\latest.meta.json  ← 这是哪台手机、哪次编译的日志
+```
+
+电脑和手机不需要配 IP，靠 UDP 广播自动发现。换手机、换电脑、换网段都不用改配置。
+
+### 手机上的三个调试开关（调试页）
+
+| 开关 | 作用 |
+|---|---|
+| **点击日志** | 每点一下屏幕就打一行 `T/CLICK 点击「某按钮」`，看清走到哪一步 |
+| **心跳日志** | 每秒一行 `D/HB #123`，证明链路活着（不用点任何东西） |
+| **长按定位** | 按住 3 秒复制文字；按住 5 秒输出控件定位 |
+
+「长按 5 秒输出什么」还能选：
+
+- **精简**（默认）：`点击 FilledButton「开始校准」` —— 你自己看
+- **详细**：控件链 + 尺寸 + 源码位置 —— 粘给 AI，它能直接定位到源码行
+
+### 改 APP 名字 / 图标
+
+```bash
+python tools\set_app.py --show                                          # 看现在
+python tools\set_app.py --bump                                          # 版本 +0.1
+python tools\set_app.py --name 扫码校准 --line1 扫码 --line2 校准 --bg "#0F9D58"
+python tools\set_app.py --name 电池校准 --package battery_cal --org com.lhk
+```
+
+唯一事实来源是 `app_identity.json`，云端编译读它改 manifest + 画图标。
+
+### 崩溃了怎么办
+
+不用连电脑。App **每次启动第一行**就会打出上次的现场：
+
+```
+E/CRASH ════ 上次运行崩溃了，以下是当时的现场 ════
+E/CRASH # 崩溃时间 2026-12-13 15:26:31
+E/CRASH # 类型 Flutter 框架异常
+E/CRASH ...
+W/CRASH 上次运行没有正常退出（崩溃 / 被系统杀）。最后 120 行：
+W/PREV  ...
+```
+
+调试页底部还显示文件路径（点一下复制），可以直接把那个文件导出来。
 
 ---
 
-## 八、分支约定
+## 四、目录结构
 
 ```
-main            基座 —— 保持干净，只放通用能力
-项目/xxx         从 main 拉出来做具体项目
-归档/扫码App     main 改造前的旧版本，留证用，别删
+根目录
+├─ app_identity.json        应用身份（名字 / 包名 / 图标两行字 / 底色）
+├─ pubspec.yaml             版本号在这里
+├─ lib/
+│  ├─ main.dart             入口（顺序：捕获→崩溃落盘→日志服务→追踪→UI）
+│  ├─ core/env.dart         编译时注入的常量（版本 / 分支 / 端口）
+│  ├─ debug/
+│  │  ├─ log_bus.dart       日志总线（环形缓冲 3000 行，接住所有输出）
+│  │  ├─ log_server.dart    TCP 服务端 + UDP 广播发现
+│  │  ├─ log_page.dart      手机内日志页（筛选 / 搜索 / 复制）
+│  │  ├─ heartbeat.dart     每秒心跳
+│  │  ├─ click_tracer.dart  每点一下打一行
+│  │  ├─ locator.dart       长按 3 秒复制 / 5 秒定位（精简·详细）
+│  │  └─ crash_store.dart   崩溃落盘 + 下次启动自报
+│  └─ pages/                首页（空白）/ 调试 / 更新记录 / 自检 / 说明
+├─ tools/                   电脑端脚本（全部在这里，根目录不放脚本）
+│  ├─ 看日志.bat            日常就双击这个
+│  ├─ 安装APK.bat           拖 apk 上去，自动 -r 覆盖安装
+│  ├─ 查看系统日志.bat      adb logcat（要完整崩溃栈时用）
+│  ├─ 装adb.bat             装/修复 adb
+│  ├─ 改APP名字图标.bat     交互式改名字图标
+│  ├─ _adb.cmd              内部共用：自动找 adb，找不到自动下载
+│  ├─ _fix_bat.py           bat 编码一键校正（改坏 bat 后跑它）
+│  ├─ logview.py            日志接收器
+│  ├─ make_icon.py          画图标（底色 + 两行字 + 自适应）
+│  ├─ set_app.py            改名字/包名/版本/图标
+│  └─ make_keystore.py      本机生成签名证书（可选）
+├─ assets/changelog.md      更新记录（App 里那一页读它）
+├─ docs/
+│  ├─ AI-读日志.md          AI 怎么拿日志（给 AI 看的）
+│  └─ 调试手册.md           完整手册（为什么这么设计、故障对照表）
+└─ .github/
+   ├─ workflows/build-apk.yml        编译（push main 自动跑）
+   ├─ workflows/make-keystore.yml    生成签名证书（手动跑一次）
+   └─ scripts/                       编译时注入 manifest / 图标 / 签名
 ```
+
+---
+
+## 五、几个必须知道的坑（都踩过了）
+
+### 1. bat 文件必须是 GBK + CRLF，且不能加 `chcp 65001`
+
+中文 Windows 的 cmd 在**加载整个批处理文件**时就按当前代码页（936/GBK）解码了。
+文件里写 `chcp 65001` 要到执行那一行才生效，此时文件早解码完了，于是中文全乱。
+
+| 文件编码 | 有 chcp 65001 | echo 中文 |
+|---|---|---|
+| GBK | 没有 | ✅ 正常 |
+| GBK | 有 | ❌ 乱码 |
+| UTF-8 | 有 | ❌ 部分错位 |
+| UTF-8 | 没有 | ❌ 报 `'ho' 不是内部命令` |
+
+**改坏了就跑一下：`python tools\_fix_bat.py`**（`--check` 只检查不修改）。
+
+### 2. 日志里的口字方框（乱码）
+
+根因是 Python 在代码页 936 下把 stdout 定成 gbk，而日志里有 GBK 编不了的字符
+（emoji、个别符号），`errors='replace'` 就把它们变成 `?`/方框。
+现在 `logview.py` 会跟随控制台代码页，并把编不了的字符降级成 `[OK]`/`*` 这种能看懂的写法。
+
+### 3. 端口不写死
+
+日志端口从 `47820` 起自动往上找（最多 11 个），广播里带的是**实际**端口。
+换手机、换电脑都不需要改配置。
+
+### 4. 路由器可能拦广播
+
+如果电脑端一直提示"等待手机广播"，多半是路由器开了 **AP 隔离**（客户端之间不能通信）。
+两个办法：手机开热点给电脑连；或者用 `python tools\logview.py --scan` 扫网段。
+
+---
+
+## 六、分支约定
+
+```
+main          基座，保持干净（只有调试能力 + 空白界面）
+项目/xxx      各项目从这里拉
+归档/xxx      改版前的旧代码
+```
+
+新项目开工：
 
 ```bash
 git checkout main && git pull
-git checkout -b 项目/新项目名
+git checkout -b 项目/xxx
+python tools\set_app.py --name 新项目名 --package new_proj
+# 然后换 lib/pages/home_page.dart 的内容，其余直接继承
 ```
 
 ---
 
-## 九、常见问题
+## 七、AI 怎么拿日志（闭环）
 
-| 现象 | 先去查 |
-|---|---|
-| 双击 `看日志.bat` 秒退 | 电脑没装 Python 3，或没勾 Add to PATH |
-| 一直「等待手机广播」 | 不是同一 WiFi / 路由器开了 AP 隔离 / 防火墙拦了 Python → 用 `--scan` |
-| 首页/调试页显示「未联网」 | 手机没连 WiFi；只开 4G 不行 |
-| 端口绑定失败 | 47820~47830 全被占满了（很少见），日志页会写明用了哪个 |
-| 没收到日志但物理上连着 | App 被系统杀后台 → 允许「后台运行/自启动」 |
-| 报 `'ho' 不是内部或外部命令` | bat 被存成 UTF-8 了，必须 ANSI/GBK + CRLF，见手册 §9 |
-| 装 APK 提示「签名不一致」 | 换了签名证书 → 卸载旧的一次，之后就不会了 |
+AI 只需要读这一个文件：
 
-详细排查、adb 与无线调试、AI 怎么取日志，看：
-**[docs/调试手册.md](docs/调试手册.md)** · **[docs/AI-读日志.md](docs/AI-读日志.md)**
+```
+E:\7.code\LHK-Individual\tools\logs\latest.log
+```
+
+你没开 `看日志.bat` 时，AI 可以自己抓：
+
+```bash
+python tools/logview.py --once 20      # 收 20 秒自动退出，写进 latest.log
+python tools/logview.py --scan         # 广播被拦时扫网段
+python tools/logview.py --list         # 看存过哪些会话
+python tools/logview.py --grep "ERROR" # 只看匹配的行
+```
+
+详细套路见 **`docs/AI-读日志.md`**。

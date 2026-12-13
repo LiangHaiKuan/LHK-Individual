@@ -1,21 +1,47 @@
 name: Build APK
 
-# 推到 main 就自动编译；也可以在网页 Actions 页面点 "Run workflow" 手动跑。
+# 推到 main 就自动编译；也可以在 Actions 页面点 "Run workflow" 手动跑。
 # 用 GitHub 的免费 Ubuntu 机器，本机不用装 Flutter / Android SDK。
 #
-# 产物有两个：
-#   <应用名>-release.apk   小（~20MB），日常装这个
-#   <应用名>-debug.apk     大（~40MB），要看完整崩溃栈时才用
+# 产物只有**一个**：调试基座-release-apk
+#
+# 为什么只出一个包、只打一个架构
+# ------------------------------
+# 这个仓库是「研发自用」，不是对外分发的商业 App。所以：
+#
+#   · 只出 release 包 —— 体积小、启动快，走 AOT 机器码。
+#     debug 包（带 JIT）要大 4 倍，只有要完整崩溃栈时才需要；
+#     本基座已有「崩溃落盘」，不必为了看崩溃栈去装 debug 包。
+#   · 只打 arm64-v8a —— 现在调试用的都是新手机。加 armeabi-v7a /
+#     x86 / x86_64 只会把包撑大几十 MB，下载和安装都变慢。
+#   · 永远不打 x86 —— 手机没有 x86 CPU，加了纯属浪费流量。
+#
+# 真要对老手机对外分发时，手动跑并勾上 "对外分发"：
+# Actions → Run workflow → 勾 universal → 会多出一个含 32 位的 universal 包。
+
 on:
   push:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      universal:
+        description: '对外分发（加 32 位架构，给老手机用）'
+        type: boolean
+        default: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+
+    # 注意：`secrets` 上下文不能直接写在 steps.if 里（GitHub 不允许，
+    # 写了会解析失败）。所以先落到 job 级 env，再用 env.XXX 判断。
+    env:
+      KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
     steps:
       - name: 拉取代码
@@ -34,25 +60,43 @@ jobs:
           cache: true
 
       # ────────────────────────────────────────────────
-      # 签名证书：缓存住，别每次重新生成。
-      # 每次生成新的 debug keystore，签名就变，手机上必须「先卸载再装」。
-      # 缓存住同一份之后，覆盖安装就不用卸载了。
+      # 签名证书，两种来源：
+      #
+      # 1) 配了 Secrets（推荐）：用固定证书，签名永远不变，
+      #    手机上直接覆盖安装，永远不用卸载。
+      # 2) 没配 Secrets：退回缓存的 debug.keystore，缓存命中时也稳定，
+      #    但缓存过期（7 天不用）会重新生成，那一次要卸载重装。
+      #
+      # 怎么配 Secrets：跑一次「生成签名证书」工作流，见那个文件里的说明。
       # ────────────────────────────────────────────────
-      - name: 恢复签名证书
+      - name: 还原固定签名证书（配了 Secrets 才生效）
+        if: ${{ env.KS_B64 != '' }}
+        run: |
+          mkdir -p android_signing
+          printf '%s' "$KS_B64" | base64 -d > android_signing/release.jks
+          ls -l android_signing/release.jks
+          echo "✔ 已还原固定签名证书"
+
+      - name: 没配 Secrets 时退回缓存的 debug 证书
+        if: ${{ env.KS_B64 == '' }}
         uses: actions/cache@v4
         with:
           path: ~/.android
-          key: android-debug-keystore-v3
+          key: android-debug-keystore-v4
 
       - name: 记住证书指纹（换证书会导致必须卸载重装）
         run: |
-          KEYSTORE="$HOME/.android/debug.keystore"
-          if [ -f "$KEYSTORE" ]; then
-            echo "已复用缓存的签名证书"
-            keytool -list -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey 2>/dev/null \
-              | grep -E "SHA1|SHA256" || true
+          if [ -f android_signing/release.jks ]; then
+            echo "使用固定签名证书"
+            keytool -list -v -keystore android_signing/release.jks \
+              -storepass "${KEYSTORE_PASSWORD:-lhk123456}" \
+              -alias "${KEY_ALIAS:-lhk}" 2>/dev/null | grep -E "SHA1|SHA256" || true
+          elif [ -f "$HOME/.android/debug.keystore" ]; then
+            echo "使用缓存的 debug 证书"
+            keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android \
+              -alias androiddebugkey 2>/dev/null | grep -E "SHA1|SHA256" || true
           else
-            echo "首次构建，本次会生成新证书并缓存"
+            echo "本次会生成新证书（下一次用它编译时手机需要卸载重装一次）"
           fi
 
       - name: 安装图标依赖（Pillow + 中文字体）
@@ -76,8 +120,16 @@ jobs:
         run: python3 tools/make_icon.py --out build/app_icons
 
       - name: 注入 Android 配置（权限 / 显示名 / 图标）
-        # 独立脚本，避免 heredoc 里的 ${...} 被 Actions 当表达式解析
         run: python3 .github/scripts/inject_android.py
+
+      - name: 注入签名配置（配了 Secrets 才生效）
+        run: |
+          if [ -f android_signing/release.jks ]; then
+            export KEYSTORE_PATH=android_signing/release.jks
+            python3 .github/scripts/inject_signing.py
+          else
+            echo "没有固定证书，用 Flutter 默认的 debug 签名"
+          fi
 
       - name: 校验注入结果
         run: |
@@ -85,20 +137,23 @@ jobs:
           grep -o 'android:label="[^"]*"' android/app/src/main/AndroidManifest.xml
           echo "=== 权限 ==="
           grep -o 'android.permission.[A-Z_]*' android/app/src/main/AndroidManifest.xml | sort -u
-          echo "=== cleartext ==="
-          grep -o 'usesCleartextTraffic="[a-z]*"' android/app/src/main/AndroidManifest.xml
           echo "=== 图标 ==="
           ls android/app/src/main/res/ | grep mipmap
-          ls android/app/src/main/res/mipmap-xxxhdpi/ || true
+          echo "=== 签名配置 ==="
+          grep -A8 'signingConfigs' android/app/build.gradle.kts 2>/dev/null || \
+          grep -A8 'signingConfigs' android/app/build.gradle 2>/dev/null || echo "（用默认签名）"
 
       - name: 拉取依赖
         run: flutter pub get
 
-      # --target-platform android-arm64：只打真机最常见架构
-      #   不加 x86/x86_64 —— 手机不会有 x86，加了只是把包撑大几十 MB
-      # --build-number=${{ github.run_number }}：构建号单调递增，覆盖安装不用先卸载
-      # --dart-define 把分支名和构建号塞进 App，手机上就能查到「这个包是哪次编的」
-      - name: 编译 Release APK（小包，日常用）
+      # ────────────────────────────────────────────────
+      # 正式编译。--target-platform 只给 android-arm64：
+      #   · 手机没有 x86，加 x86 只是把包撑大几十 MB
+      #   · 不加 armeabi-v7a，因为调试机都是 arm64 的新手机
+      # --build-number 用运行序号：单调递增，覆盖安装不用卸载
+      # --dart-define 把版本信息塞进 App，手机上能查到「这个包是哪次编的」
+      # ────────────────────────────────────────────────
+      - name: 编译 Release APK（唯一产物）
         run: |
           flutter build apk --release \
             --target-platform android-arm64 \
@@ -111,34 +166,60 @@ jobs:
             --dart-define=BUILD_TAG=${{ github.run_number }} \
             --dart-define=LOG_IN_RELEASE=true
 
-      - name: 编译 Debug APK（大包，要看崩溃栈时用）
+      - name: 留一份单架构包做备份
+        if: ${{ inputs.universal == true }}
+        run: cp build/app/outputs/flutter-apk/app-release.apk /tmp/arm64-only.apk
+
+      # 只有手动勾了「对外分发」才多打一个双架构包
+      - name: 编译对外分发包（仅手动勾选时）
+        if: ${{ inputs.universal == true }}
         run: |
-          flutter build apk --debug \
-            --target-platform android-arm64 \
+          flutter build apk --release \
+            --target-platform android-arm,android-arm64 \
             --build-name="$APP_VERSION" \
             --build-number=${{ github.run_number }} \
             --dart-define=APP_ID="$APP_PKG" \
             --dart-define=APP_NAME="$APP_NAME" \
             --dart-define=APP_VERSION="$APP_VERSION" \
             --dart-define=BRANCH=${{ github.ref_name }} \
-            --dart-define=BUILD_TAG=${{ github.run_number }}
+            --dart-define=BUILD_TAG=${{ github.run_number }} \
+            --dart-define=LOG_IN_RELEASE=true
+          mv build/app/outputs/flutter-apk/app-release.apk \
+             build/app/outputs/flutter-apk/universal.apk
+          cp /tmp/arm64-only.apk build/app/outputs/flutter-apk/app-release.apk
 
-      - name: 检查产物
+      - name: 检查产物（架构 / 体积 / 签名）
         run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
           ls -lh build/app/outputs/flutter-apk/
-          echo "=== 包含的 CPU 架构（应该只有 arm64-v8a）==="
-          unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -E "lib/" | head -10
+          echo ""
+          echo "=== 包含的 CPU 架构 ==="
+          unzip -l "$APK" | grep -oE 'lib/[^/]+/' | sort -u
+          echo ""
+          echo "=== 体积 ==="
+          du -h "$APK"
+          echo ""
+          echo "=== 签名证书 ==="
+          if [ -f android_signing/release.jks ]; then
+            echo "签名方式：固定证书（覆盖安装不会冲突）"
+          else
+            echo "签名方式：debug 证书（缓存命中时也稳定）"
+          fi
+          if command -v apksigner >/dev/null 2>&1; then
+            apksigner verify --print-certs "$APK" 2>/dev/null | head -8 || true
+          fi
 
-      - name: 上传 Release APK
+      - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
           name: 调试基座-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
-          retention-days: 30
+          retention-days: 90
 
-      - name: 上传 Debug APK
+      - name: 上传对外分发包（仅手动勾选时）
+        if: ${{ inputs.universal == true }}
         uses: actions/upload-artifact@v4
         with:
-          name: 调试基座-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
-          retention-days: 30
+          name: 调试基座-release-universal-apk
+          path: build/app/outputs/flutter-apk/universal.apk
+          retention-days: 90

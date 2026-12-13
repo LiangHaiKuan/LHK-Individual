@@ -1,10 +1,11 @@
 name: lhk_base
 description: "调试基座 —— 日志通道 / 自检 / 长按定位 / 更新记录，所有 App 项目从这里长出来"
 publish_to: 'none'
-# 版本号：改这里就改了「设置 → 应用信息」里显示的版本。
-# 后面的 +11 是构建号（versionCode）。云端编译会用 GitHub 运行序号覆盖它，
+# 版本号：改这里就改了「调试 → 应用信息」里显示的版本。
+# 后面的 +12 是构建号（versionCode）。云端编译会用 GitHub 运行序号覆盖它，
 # 所以每次编译构建号一定变大 —— 覆盖安装不用先卸载。
-version: 1.1.0+11
+# 想手动抬版本：python tools\set_app.py --bump
+version: 1.2.0+12
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -12,6 +13,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # 记住「长按定位用精简版还是详细版」这类小开关
+  shared_preferences: ^2.2.2
+  # 拿应用私有目录，崩溃日志要写到那里（卸载才清，系统不会随便删）
+  path_provider: ^2.1.2
 
 dev_dependencies:
   flutter_test:

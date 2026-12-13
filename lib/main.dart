@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import 'app/app.dart';
 import 'core/env.dart';
+import 'debug/click_tracer.dart';
+import 'debug/crash_store.dart';
 import 'debug/heartbeat.dart';
 import 'debug/locator.dart';
 import 'debug/log_bus.dart';
@@ -15,14 +17,18 @@ import 'debug/log_server.dart';
 ///   1. 建 zone（兜住所有异步异常）
 ///   2. 初始化 binding
 ///   3. 装日志捕获（之后所有输出都进总线）
-///   4. 起日志服务（电脑才连得上）
-///   5. 装长按定位（按住 5 秒出控件位置）
-///   6. runApp
+///   4. 把上次崩溃前留下的现场捞出来（这一步要在打印 BOOT 之前）
+///   5. 起日志服务（电脑才连得上）
+///   6. 装点击追踪 + 长按定位
+///   7. runApp
 void main() {
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
       installGlobalCapture();
+
+      // 崩溃落盘：先把上次的现场捞出来，这样第一条日志就是"上次崩在哪"
+      await CrashStore.instance.install();
 
       L.i(
         'BOOT',
@@ -35,9 +41,15 @@ void main() {
         await LogServer.instance.start();
         // 每秒一条心跳：界面计数器在跳、电脑端日志在滚，就说明链路活着
         Heartbeat.instance.start();
+
+        // 「每点一下就冒一行」——你最想要的那个
+        ClickTracer.instance.install();
+
+        // 长按定位：3 秒复制文字，5 秒输出定位
+        await WidgetLocator.instance.loadPrefs();
         WidgetLocator.instance.install();
       } else {
-        L.w('BOOT', '日志通道未开启（release 包默认关闭，可用 --dart-define=LOG_IN_RELEASE=true 打开）');
+        L.w('BOOT', '日志通道未开启（用 --dart-define=LOG_IN_RELEASE=true 打开）');
       }
 
       runApp(const BaseApp());

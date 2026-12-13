@@ -34,11 +34,113 @@ import sys
 import threading
 import time
 
-for _s in (sys.stdout, sys.stderr):
+# ──────────────────────────── 控制台编码 ────────────────────────────
+#
+# 这块专门治「有的行正常、个别行冒出口字方框」。
+#
+# 原因：中文 Windows 的 cmd 默认代码页 936（GBK）。Python 启动时会拿这个
+# 代码页当 stdout 编码，于是：
+#   - 汉字正常（GBK 有汉字）；
+#   - 但 GBK 里没有的字符（emoji、生僻符号、Flutter 偶尔吐的特殊字符）
+#     会被替换成 "?" 或口字方框；
+#   - 而且默认 errors='replace' 属于"静默丢字符"，你看到的正是这个。
+#
+# 正确做法：先看控制台**实际**用的是什么编码，然后让 stdout 用同一种，
+# 并把编不了的字符降级成看得懂的写法（比如 emoji -> "*"），而不是方框。
+#
+# 注意：**不要**在这里把代码页切成 65001。因为 bat 文件本身是 GBK，
+# 一切 65001 就会让 bat 里的中文全乱（实测过）。bat 那边也不要加 chcp。
+
+_ENCODING_FIXED = False
+
+# GBK 编不了的常见字符 -> 可显示替代。宁可难看一点，也不要一堆方框。
+_SAFE_FALLBACK = {
+    "\u2705": "[OK]",   # ✅
+    "\u274c": "[X]",    # ❌
+    "\u2714": "v",      # ✔
+    "\u2716": "x",      # ✖
+    "\u26a0": "!",      # ⚠
+    "\u2605": "*",      # ★
+    "\u2606": "*",      # ☆
+    "\u2026": "...",    # …
+    "\ufe0f": "",       # 变体选择符
+    "\u270b": "",       # ✋
+    "\u2b50": "*",      # ⭐
+}
+
+
+def _console_encoding() -> str:
+    """问 Windows：这个控制台现在用的什么代码页。"""
+    if os.name != "nt":
+        return (sys.stdout.encoding or "utf-8")
     try:
-        _s.reconfigure(errors="replace")
+        import ctypes
+
+        cp = ctypes.windll.kernel32.GetConsoleOutputCP()
+        if cp == 65001:
+            return "utf-8"
+        if cp == 936:
+            return "gbk"
+        if cp:
+            return "cp%d" % cp
     except Exception:
         pass
+    return (sys.stdout.encoding or "utf-8")
+
+
+def _fix_console_encoding() -> None:
+    """让 stdout 跟上控制台代码页，开启 ANSI 颜色，并装一个降级过滤器。"""
+    global _ENCODING_FIXED
+    if _ENCODING_FIXED:
+        return
+    _ENCODING_FIXED = True
+
+    # 1) 开 ANSI 颜色（Windows 10+ 需要显式打开 VT 处理）
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            k = ctypes.windll.kernel32
+            handle = k.GetStdHandle(-11)
+            mode = ctypes.c_uint32()
+            if k.GetConsoleMode(handle, ctypes.byref(mode)):
+                k.SetConsoleMode(handle, mode.value | 0x0004)
+        except Exception:
+            pass
+
+    # 2) 让编码跟控制台一致（不要硬切 UTF-8，会把 GBK 的 bat 搞乱）
+    enc = _console_encoding()
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding=enc, errors="replace")
+        except Exception:
+            pass
+
+
+def _safe(text: str, encoding: str | None = None) -> str:
+    """把目标编码编不了的字符换成可读替代，绝不吐方框。"""
+    enc = encoding or _console_encoding()
+    try:
+        text.encode(enc)
+        return text
+    except (UnicodeEncodeError, LookupError):
+        pass
+
+    for k, v in _SAFE_FALLBACK.items():
+        text = text.replace(k, v)
+
+    # 剩下的实在编不了（生僻字、罕见 emoji），用 ? 收尾，但不要连成一片方框
+    out = []
+    for ch in text:
+        try:
+            ch.encode(enc)
+            out.append(ch)
+        except (UnicodeEncodeError, LookupError):
+            out.append("?")
+    return "".join(out)
+
+
+_fix_console_encoding()
 
 BEACON_PORT = 47821
 PORT_BASE = 47820
@@ -52,25 +154,14 @@ DEFAULT_OUT = os.path.join(HERE, "logs")
 
 
 # ──────────────────────────── 颜色 ────────────────────────────
-
-def _enable_ansi() -> bool:
-    if os.name != "nt":
-        return True
-    try:
-        import ctypes
-
-        k = ctypes.windll.kernel32
-        handle = k.GetStdHandle(-11)
-        mode = ctypes.c_uint32()
-        if not k.GetConsoleMode(handle, ctypes.byref(mode)):
-            return False
-        k.SetConsoleMode(handle, mode.value | 0x0004)
-        return True
-    except Exception:
-        return False
+#
+# ANSI 颜色（含 VT 模式的开关）已经在 _fix_console_encoding() 里一起处理了，
+# 这里只留一个"要不要上色"的闸门。
+# 判定：不是 TTY（被重定向到文件/管道）或显式 --no-color 时不上色，
+# 免得写进文件里一堆 [36m 这类转义码。
 
 
-_COLOR = True
+_COLOR = sys.stdout.isatty()
 
 
 def c(code: str, s: str) -> str:
@@ -86,7 +177,8 @@ def bold(s):   return c("1", s)
 
 
 def say(*parts) -> None:
-    print(*parts, flush=True)
+    """打印一行。编不了的字符会被降级成可读形式，不会变成方框。"""
+    print(*[_safe(p) for p in parts], flush=True)
 
 
 # ──────────────────────────── 落盘 ────────────────────────────

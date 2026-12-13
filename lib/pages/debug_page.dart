@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/env.dart';
+import '../debug/click_tracer.dart';
+import '../debug/crash_store.dart';
 import '../debug/heartbeat.dart';
 import '../debug/locator.dart';
 import '../debug/log_bus.dart';
@@ -132,15 +134,67 @@ class _DebugPageState extends State<DebugPage> {
                 ),
                 const Divider(height: 1),
                 SwitchListTile(
-                  secondary: const Icon(Icons.touch_app_outlined),
-                  title: const Text('长按定位'),
-                  subtitle: const Text('按住 3 秒复制文字 · 按住 5 秒输出控件位置', style: TextStyle(fontSize: 12)),
-                  value: WidgetLocator.instance.enabled,
+                  secondary: const Icon(Icons.ads_click),
+                  title: const Text('点击日志（每点一下打一行）'),
+                  subtitle: const Text(
+                    '点哪个按钮就冒一行 T/CLICK，告诉你走到哪一步了',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  value: ClickTracer.instance.enabled,
                   onChanged: (bool v) {
-                    WidgetLocator.instance.enabled = v;
-                    L.i('LOC', v ? '长按定位已打开' : '长按定位已关闭');
+                    ClickTracer.instance.enabled = v;
+                    L.i('CLICK', v ? '点击日志已打开' : '点击日志已关闭');
                     setState(() {});
                   },
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.touch_app_outlined),
+                  title: const Text('长按定位'),
+                  subtitle: const Text(
+                    '按住 3 秒复制文字 · 按住 5 秒输出控件位置',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  value: WidgetLocator.instance.enabled,
+                  onChanged: (bool v) async {
+                    await WidgetLocator.instance.setEnabled(v);
+                    if (mounted) setState(() {});
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.tune),
+                  title: const Text('长按 5 秒输出什么'),
+                  subtitle: Text(
+                    WidgetLocator.instance.verbosity == LocateVerbosity.detail
+                        ? '详细版：控件链 + 尺寸 + 源码位置（给 AI 用）'
+                        : '精简版：一行「点击 某某按钮」（自己看）',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  trailing: SegmentedButton<LocateVerbosity>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: const <ButtonSegment<LocateVerbosity>>[
+                      ButtonSegment<LocateVerbosity>(
+                        value: LocateVerbosity.simple,
+                        label: Text('精简'),
+                      ),
+                      ButtonSegment<LocateVerbosity>(
+                        value: LocateVerbosity.detail,
+                        label: Text('详细'),
+                      ),
+                    ],
+                    selected: <LocateVerbosity>{
+                      WidgetLocator.instance.verbosity
+                    },
+                    onSelectionChanged: (Set<LocateVerbosity> s) async {
+                      await WidgetLocator.instance.setVerbosity(s.first);
+                      if (mounted) setState(() {});
+                    },
+                  ),
                 ),
                 const Divider(height: 1),
                 ListTile(
@@ -311,6 +365,30 @@ class _DebugPageState extends State<DebugPage> {
         Text(
           '${Env.appId} · ${Env.deviceName}',
           style: TextStyle(fontSize: 11, color: theme.colorScheme.outline),
+        ),
+        const SizedBox(height: 8),
+        // 崩溃落盘的位置：出问题时这里能直接看到文件的落点
+        InkWell(
+          onTap: () {
+            final String? loc = CrashStore.instance.location;
+            if (loc == null) {
+              _toast('还没拿到应用目录');
+              return;
+            }
+            Clipboard.setData(ClipboardData(text: loc));
+            _toast('路径已复制：$loc');
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
+            child: Text(
+              '崩溃现场: ${CrashStore.instance.location ?? '不可用'}',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 10,
+                color: theme.colorScheme.outline,
+              ),
+            ),
+          ),
         ),
       ],
     );
