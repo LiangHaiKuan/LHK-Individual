@@ -36,10 +36,18 @@ def main():
             f.write('APP_ORG=%s\n' % cfg['org'])
             f.write('APP_VERSION=%s\n' % version)
             f.write('APP_ID=%s.%s\n' % (cfg['org'], cfg['package']))
+            # asset_slug：编译产物的文件名（纯 ASCII）。
+            # 不配的话，name_artifact.py 会用 app 兜底。
+            # 为什么不用中文名做文件名：GitHub 会把非 ASCII 的 asset 名
+            # 处理成 "-1.2.2-b50.apk" 这种残缺样子，下载链接很难看。
+            slug = (cfg.get('asset_slug') or '').strip()
+            if slug:
+                f.write('APP_ASSET_SLUG=%s\n' % slug)
 
     print('APP_NAME    =', cfg['name'])
     print('APP_ID      =', cfg['org'] + '.' + cfg['package'])
     print('APP_VERSION =', version)
+    print('APP_SLUG    =', cfg.get('asset_slug') or '(未配，用 app)')
     return 0
 
 

@@ -1,4 +1,4 @@
-name: lhk_base
+name: sleep_guide
 description: "调试基座 —— 日志通道 / 自检 / 长按定位 / 更新记录，所有 App 项目从这里长出来"
 publish_to: 'none'
 # 版本号：改这里就改了「调试 → 应用信息」里显示的版本。

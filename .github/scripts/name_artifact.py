@@ -42,9 +42,21 @@ def main() -> int:
         print("[name] GITHUB_RUN_NUMBER 为空，用 0 兜底", file=sys.stderr)
         run = "0"
 
-    # 文件名里不要空格（容易在 shell 里被拆开），中文保留
-    safe = name.replace(" ", "").replace("/", "_")
-    fname = "%s-%s-b%s.apk" % (safe, ver, run)
+    # 文件名里不要空格、不要中文。
+    #
+    # 踩过的坑：文件名用中文时，action-gh-release 上传后 asset 名会被
+    # GitHub 处理成 "-1.2.2-b50.apk"（中文部分整个丢掉，只剩横杠），
+    # 日志里虽然打印了 "Restoring asset label to 调试基座-..."，
+    # 但最终下载链接里的文件名仍然是残的。
+    #
+    # 所以：本地不再产出中文文件名，一律用 ASCII slug。
+    # APP_ASSET_SLUG 由 app_identity.json 显式指定，没配就用 app 兜底。
+    slug = (os.environ.get("APP_ASSET_SLUG") or "").strip()
+    if not slug:
+        slug = "app"
+        print("[name] 没配 APP_ASSET_SLUG，文件名用 app 兜底",
+              file=sys.stderr)
+    asset_name = "%s-%s-b%s.apk" % (slug, ver, run)
 
     src = os.path.join(ws, "build", "app", "outputs", "flutter-apk",
                        "app-release.apk")
@@ -52,12 +64,12 @@ def main() -> int:
         print("[name] 找不到编译产物：%s" % src, file=sys.stderr)
         return 1
 
-    dst = os.path.join(ws, "build", "app", "outputs", "flutter-apk", fname)
+    dst = os.path.join(ws, "build", "app", "outputs", "flutter-apk", asset_name)
     shutil.copyfile(src, dst)
 
-    size_mb = os.path.getsize(dst) / 1048576
     print("[name] 源文件 %.2f MB" % (os.path.getsize(src) / 1048576))
-    print("[name] 新名字 %s" % fname)
+    print("[name] 显示名 %s（只用于日志，不进文件名）" % name)
+    print("[name] 文件名 %s" % asset_name)
     print("[name] 绝对路径 %s" % dst)
 
     out = os.environ.get("GITHUB_OUTPUT")
@@ -65,7 +77,7 @@ def main() -> int:
         # newline='' 防止 Windows 写成 CRLF（CRLF 会让值带 \r，见 read_identity.py 的注释）
         with open(out, "a", encoding="utf-8", newline="") as f:
             f.write("path=%s\n" % dst)
-            f.write("name=%s\n" % fname)
+            f.write("name=%s\n" % asset_name)
             f.write("size=%d\n" % os.path.getsize(dst))
     else:
         print("[name] 不在 Actions 环境里，跳过 GITHUB_OUTPUT")

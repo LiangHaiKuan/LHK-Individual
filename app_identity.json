@@ -1,15 +1,17 @@
 {
   "_说明": "整个 App 的名字/图标/包名只在这里改。云端编译会读这个文件，改完 push 就生效。用 python tools/set_app.py 改更省事。",
-  "name": "调试基座",
-  "package": "lhk_base",
+  "name": "睡眠引导",
+  "package": "sleep_guide",
+  "asset_slug": "sleep-guide",
   "org": "com.lhk",
   "version": "1.1.0",
   "icon": {
-    "bg": "#1B6EF3",
-    "fg": "#FFFFFF",
-    "line1": "调试",
-    "line2": "基座",
+    "bg": "#151A22",
+    "fg": "#8FA3BF",
+    "line1": "睡眠",
+    "line2": "引导",
     "font": "",
     "radius": 0.22
-  }
+  },
+  "_asset_slug_说明": "编译产物文件名用的英文短名（纯ASCII）。GitHub 不接受中文文件名，会被削成 -1.2.2.apk 这种残缺样子。"
 }

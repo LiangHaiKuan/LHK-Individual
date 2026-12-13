@@ -1,9 +1,9 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lhk_base/sleep/script.dart';
-import 'package:lhk_base/sleep/tts_synth.dart';
-import 'package:lhk_base/sleep/wav_builder.dart';
+import 'package:sleep_guide/sleep/script.dart';
+import 'package:sleep_guide/sleep/tts_synth.dart';
+import 'package:sleep_guide/sleep/wav_builder.dart';
 
 /// 音频引擎的核心逻辑测试。
 ///
