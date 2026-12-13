@@ -4,17 +4,39 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'dart:ui' show PlatformDispatcher;
 
-/// 日志级别。顺序即严重程度。
+/// 日志级别。顺序即严重程度（从最啰嗦到最严重）。
+///
+/// 和 Android logcat 的六级对齐，这样两边的心智模型一致：
+///
+/// | 级别 | 字母 | 什么时候用 |
+/// |---|---|---|
+/// | verbose | V | 比 debug 还细。逐帧、逐字节这种。平时不开 |
+/// | debug   | D | 程序内部状态。「进到哪个分支了」「变量是多少」 |
+/// | info    | I | 正常流程。「点了按钮」「连上了」「校准完成」 |
+/// | warn    | W | 还能跑，但可能有问题。「重试第 2 次」「值为空用默认代替」 |
+/// | error   | E | 这一步失败了。「打开麦克风失败」 |
+/// | fatal   | F | 整个 App 要挂了。「初始化彻底失败，无法继续」 |
 enum LogLevel {
+  verbose('V'),
   debug('D'),
   info('I'),
   warn('W'),
-  error('E');
+  error('E'),
+  fatal('F');
 
   const LogLevel(this.letter);
 
   /// 单字母，落盘/传输时用。
   final String letter;
+
+  /// 按字母反查。未知字母一律当 info，不会因为解析失败丢日志。
+  static LogLevel fromLetter(String s) {
+    final String up = s.toUpperCase();
+    for (final LogLevel l in LogLevel.values) {
+      if (l.letter == up) return l;
+    }
+    return LogLevel.info;
+  }
 }
 
 /// 一条日志。
@@ -92,8 +114,23 @@ class LogBus {
 ///
 /// 用 3~6 个大写字母做 tag，电脑端能按 tag 一眼看出是哪块在说话：
 /// BOOT 启动 / NET 网络 / UI 界面 / AUDIO 音频 / DATA 数据 / ERR 错误
+///
+/// 六级，从最啰嗦到最严重：`v` `d` `i` `w` `e` `f`
+///
+/// ```dart
+/// L.v('FRAME', '第 $n 帧，耗时 ${ms}ms');   // 太细，平时不开
+/// L.d('CALC', '进入 量程 2 分支');
+/// L.i('UI',   '点击 开始校准');
+/// L.w('NET',  '第 2 次重试连接');
+/// L.e('AUDIO','打开录音失败', e, st);        // 带异常和堆栈
+/// L.f('BOOT', '数据库初始化失败，App 无法继续');
+/// ```
 class L {
   const L._();
+
+  /// 最细的追踪。默认不显示，排查"到底走到哪一步"时才临时加。
+  static void v(String tag, Object? msg) =>
+      LogBus.instance.add(LogLevel.verbose, tag, msg);
 
   static void d(String tag, Object? msg) =>
       LogBus.instance.add(LogLevel.debug, tag, msg);
@@ -113,6 +150,17 @@ class L {
     if (error != null) buf.write(' | $error');
     if (stack != null) buf.write('\n$stack');
     LogBus.instance.add(LogLevel.error, tag, buf.toString());
+  }
+
+  /// 致命：程序要挂了，用户会看到白屏或闪退。
+  ///
+  /// 除了打日志，还会**落盘**（crash_store 会额外存一份快照），
+  /// 所以下次启动能看到这次死在哪。
+  static void f(String tag, Object? msg, [Object? error, StackTrace? stack]) {
+    final buf = StringBuffer('$msg');
+    if (error != null) buf.write(' | $error');
+    if (stack != null) buf.write('\n$stack');
+    LogBus.instance.add(LogLevel.fatal, tag, buf.toString());
   }
 }
 

@@ -35,7 +35,7 @@ _console.setup()
 
 import _common as C  # noqa: E402
 
-REPO = "LiangHaiKuan/LHK-Individual"
+REPO = C.cfg("repo", "LiangHaiKuan/LHK-Individual")
 SECRETS_URL = "https://github.com/%s/settings/secrets/actions" % REPO
 KEYS_DIR = os.path.join(C.ROOT, "build", "keys")
 KS = os.path.join(KEYS_DIR, "release.jks")

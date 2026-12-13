@@ -63,7 +63,33 @@ PORT_BASE = 47820
 PORT_COUNT = 11
 MAGIC = "LHKLOG1"
 
-LINE_RE = re.compile(r"^(\d{2}:\d{2}:\d{2}\.\d{3}) ([DIWE])/(\S+) ?(.*)$")
+LINE_RE = re.compile(r"^(\d{2}:\d{2}:\d{2}\.\d{3}) ([VDIWEF])/(\S+) ?(.*)$")
+
+# ──────────────────────── 日志级别 ────────────────────────
+#
+# 六级，和 Android logcat 对齐，从最啰嗦到最严重：
+#   V verbose  逐帧/逐字节这种，平时不看
+#   D debug    程序内部状态
+#   I info     正常流程
+#   W warn     还能跑但可能有问题
+#   E error    这一步失败了
+#   F fatal    整个 App 挂了
+#
+# 为什么要和 logcat 一致：一个人同时看 App 日志和 adb logcat 时，
+# 不用记两套心智模型。而且 Flutter 社区、安卓原生文档都在用这套。
+
+LEVEL_ORDER = "VDIWEF"
+LEVEL_NAME = {
+    "V": "verbose",
+    "D": "debug",
+    "I": "info",
+    "W": "warn",
+    "E": "error",
+    "F": "fatal",
+}
+
+# --level 的具体值。空表示不过滤。
+_LEVEL_MIN = ""
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUT = os.path.join(HERE, "logs")
@@ -90,6 +116,31 @@ def yellow(s): return c("93", s)
 def cyan(s):   return c("96", s)
 def green(s):  return c("92", s)
 def bold(s):   return c("1", s)
+
+
+def _paint_for(letter: str):
+    """按级别挑颜色。
+
+    V 最淡（几乎不看），I 不加色（正常文本），W 黄，E 红，F 红底白字（最刺眼）。
+    """
+    return {
+        "V": dim,
+        "D": dim,
+        "I": lambda s: s,
+        "W": yellow,
+        "E": red,
+        "F": lambda s: c("97;41", s),   # 白字红底
+    }.get(letter.upper(), lambda s: s)
+
+
+def _passes_level(letter: str) -> bool:
+    """--level 过滤：只保留"该级别及以上"的日志。"""
+    if not _LEVEL_MIN:
+        return True
+    try:
+        return LEVEL_ORDER.index(letter.upper()) >= LEVEL_ORDER.index(_LEVEL_MIN)
+    except ValueError:
+        return True   # 不认识的字母，宁可显示也不丢
 
 
 def say(*parts) -> None:
@@ -174,6 +225,15 @@ class _Follower:
         else:
             self.resume()
 
+    def clear_screen(self) -> None:
+        """清屏。文件不受影响，只是屏幕干净了。"""
+        with self._lock:
+            if os.name == "nt":
+                os.system("cls")
+            else:
+                print("\033[2J\033[H", end="", flush=True)
+            self._write(dim("（屏幕已清空，日志文件不受影响）"))
+
     def pending_count(self) -> int:
         with self._lock:
             return len(self._pending)
@@ -200,9 +260,13 @@ def _keyboard_listener() -> None:
                     k = ch.lower() if isinstance(ch, str) else ""
                     if k in ("n", " "):
                         _FOLLOW.toggle()
+                    elif k == "b":
+                        _FOLLOW.resume()
+                    elif k == "c":
+                        _FOLLOW.clear_screen()
                     elif k == "q":
                         print()
-                        say(dim("收到 Q，退出。"))
+                        _FOLLOW._write(dim("收到 Q，退出。"))
                         os._exit(0)
             else:
                 import termios
@@ -213,9 +277,14 @@ def _keyboard_listener() -> None:
                     tty.setcbreak(fd)
                     while True:
                         ch = sys.stdin.read(1)
-                        if ch.lower() in ("n", " "):
+                        k = ch.lower()
+                        if k in ("n", " "):
                             _FOLLOW.toggle()
-                        elif ch.lower() == "q":
+                        elif k == "b":
+                            _FOLLOW.resume()
+                        elif k == "c":
+                            _FOLLOW.clear_screen()
+                        elif k == "q":
                             print()
                             os.kill(os.getpid(), 2)
                 finally:
@@ -243,6 +312,64 @@ def _status_ticker() -> None:
                 )
 
     threading.Thread(target=loop, daemon=True, name="status").start()
+
+
+def print_help(out_dir: str) -> None:
+    """开屏说明。项目一多容易忘，所以每次运行都打一遍。"""
+    box = "═" * 64
+    print()
+    print(dim(box))
+    print(" " + bold("手机日志接收器") + dim("　　　用之前先看一遍，忘了就重跑"))
+    print(dim(box))
+    print()
+    print(" " + cyan("① 手机和电脑连同一个 WiFi"))
+    print("    " + dim("手机打开「调试基座」，日志才会往外发"))
+    print()
+    print(" " + cyan("② 这个窗口会自动找手机，找到就开始滚日志"))
+    print("    " + dim("找不到会提示；也可以 --ip 手机IP 直接连"))
+    print()
+    print(" " + cyan("③ 日志同时存成文件，AI 可以直接读："))
+    print("    " + bold(os.path.join(out_dir, "latest.log")))
+    print()
+    print(dim("─" * 64))
+    print(" " + bold("按键") + dim("（窗口里直接按，不用回车）"))
+    print()
+    print("   " + bold("N") + "      停住 / 恢复刷新")
+    print("           " + dim("往上翻看旧日志时按一下，屏幕就不动了；"))
+    print("           " + dim("再按一下恢复，会把攒下的按顺序补出来"))
+    print()
+    print("   " + bold("B") + "      回到底部（等同按 N 恢复）")
+    print()
+    print("   " + bold("C") + "      清屏（屏幕清空，文件不受影响）")
+    print()
+    print("   " + bold("Q") + "      退出（也可以 Ctrl+C）")
+    print()
+    print(dim("─" * 64))
+    print(" " + bold("日志级别") + dim("（前置字母，颜色不同）"))
+    print()
+    print("   " + dim("V") + "  最啰嗦   " + dim("") + "几乎不看，排查细节时才开")
+    print("   " + cyan("D") + "  调试     " + dim("程序内部的中间状态"))
+    print("   " + green("I") + "  普通     " + dim("正常流程：点了什么、走到哪一步"))
+    print("   " + yellow("W") + "  警告     " + dim("还能跑，但可能有问题"))
+    print("   " + red("E") + "  错误     " + dim("这一步失败了"))
+    print("   " + red("F") + "  致命     " + dim("整个 App 挂了"))
+    print()
+    print("   手机端写日志：" + dim("L.d/L.v(细节)  L.i(正常)  L.w(警告)  L.e(错误)  L.f(致命)"))
+    print()
+    print(dim("─" * 64))
+    print(" " + bold("命令行参数") + dim("（写在快捷方式里，或终端里跟）"))
+    print()
+    print("   " + dim("--once 20") + "      收 20 秒自动退出（AI 抓日志常用）")
+    print("   " + dim("--grep ERROR") + "   只显示含 ERROR 的行")
+    print("   " + dim("--level W") + "      只显示 W 及更严重的（W E F）")
+    print("   " + dim("--tail 200") + "     只显示最近 200 行历史")
+    print("   " + dim("--ip 192.168.1.5") + "  直接连这个 IP")
+    print("   " + dim("--scan") + "        广播被拦时扫网段")
+    print("   " + dim("--list") + "        看之前存过哪些日志")
+    print("   " + dim("--no-color") + "   不要颜色（重定向到文件时用）")
+    print()
+    print(dim(box))
+    print()
 
 
 # ──────────────────────────── 落盘 ────────────────────────────
@@ -468,8 +595,12 @@ class Receiver:
         m = LINE_RE.match(line)
         if m:
             ts, lv, tag, msg = m.groups()
-            paint = {"D": dim, "I": (lambda s: s), "W": yellow, "E": red}.get(
-                lv, lambda s: s)
+
+            # 级别过滤：--level W 表示只看 W 及更严重的
+            if not _passes_level(lv):
+                return
+
+            paint = _paint_for(lv)
             prefix = f"{dim(label)} " if self.args.all else ""
             say(f"{prefix}{dim(ts)} {paint(lv)}/{cyan(tag.ljust(5))} {paint(msg)}")
         else:
@@ -583,6 +714,8 @@ def main() -> int:
     ap.add_argument("--once", type=float, default=0,
                     help="收多少秒后自动退出（给 AI 一次性取日志用）")
     ap.add_argument("--grep", default=None, help="只在屏幕上显示匹配这个正则的行")
+    ap.add_argument("--level", default=None,
+                    help="只看这个级别及以上：V/D/I/W/E/F（比如 W 表示 W E F）")
     ap.add_argument("--tail", type=int, default=0, help="连上时只显示最近 N 行历史")
     ap.add_argument("--scan", action="store_true", help="扫本网段找手机（广播被拦时用）")
     ap.add_argument("--list", action="store_true", help="列出已保存的日志")
@@ -591,6 +724,15 @@ def main() -> int:
     ap.add_argument("--keep", type=int, default=6, help="保留最近几个会话文件")
     ap.add_argument("--quiet", action="store_true", help="屏幕少说话")
     args = ap.parse_args()
+
+    # --level / --grep 在模块级函数里用，得写成全局
+    global _LEVEL_MIN
+    if args.level:
+        lv = str(args.level).strip().upper()[:1]
+        if lv in LEVEL_ORDER:
+            _LEVEL_MIN = lv
+        else:
+            print(red("--level 只能是 V/D/I/W/E/F 之一，忽略：%s" % args.level))
 
     _COLOR = (not args.no_color) and getattr(sys.stdout, "isatty", lambda: False)()
 
@@ -603,9 +745,7 @@ def main() -> int:
     writer = Writer(out_dir, minutes=args.minutes, keep=args.keep)
     writer.header([f"# 接收器启动 {time.strftime('%Y-%m-%d %H:%M:%S')}"])
 
-    say(bold("手机日志接收器"), dim(f"保存到 {out_dir}"))
-    say(dim("AI 直接读 tools/logs/latest.log"))
-    say(dim("按 N 停住/恢复刷新（往上翻着看时用）　按 Q 退出　Ctrl+C 也行"))
+    print_help(out_dir)
 
     # 键盘监听 + 停住时的进度提示
     _keyboard_listener()

@@ -23,8 +23,40 @@ ROOT = os.path.dirname(HERE)
 LOGS = os.path.join(HERE, "logs")
 IDENTITY = os.path.join(ROOT, "app_identity.json")
 PUBSPEC = os.path.join(ROOT, "pubspec.yaml")
+CONFIG = os.path.join(HERE, "config.json")
 
 ADB_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+
+
+# ────────────────────────────── 配置 ──────────────────────────────
+
+_CFG_CACHE: dict | None = None
+
+
+def cfg(key: str, default=None):
+    """读 tools/config.json 里的一项。
+
+    为什么要这个文件
+    ---------------
+    以前 adb 路径、GitHub 仓库名、端口都写死在代码里。换电脑、换网段、
+    换仓库就得改代码，很容易漏。现在全部收到 config.json，改配置不改代码。
+
+    文件不存在、或者某一项没填，就返回 default（代码里的合理兜底）。
+    所以删掉这个文件也能跑，只是回到"默认行为"。
+    """
+    global _CFG_CACHE
+    if _CFG_CACHE is None:
+        try:
+            with io.open(CONFIG, encoding="utf-8") as f:
+                _CFG_CACHE = json.load(f)
+        except Exception:
+            _CFG_CACHE = {}
+    v = _CFG_CACHE.get(key)
+    return default if v in (None, "") else v
+
+
+def config_path() -> str:
+    return CONFIG
 
 
 # ────────────────────────────── 输出 ──────────────────────────────
@@ -102,15 +134,33 @@ def app_label() -> str:
 # ────────────────────────────── adb ──────────────────────────────
 
 def find_adb() -> str | None:
-    """按优先级找 adb.exe。找到返回路径，找不到返回 None。"""
+    """按优先级找 adb.exe。找到返回路径，找不到返回 None。
+
+    查找顺序（前面的优先）：
+      1. tools/config.json 里的 adb_path（你手动指定的，绝对优先）
+      2. 环境变量 ADB / ADB_EXE
+      3. 常见安装位置（E:\\tools、C:\\platform-tools、Android SDK）
+      4. PATH 里的 adb
+      5. config.json 里的 android_tools_dir + platform-tools\\adb.exe
+
+    换电脑、换安装位置时，**只改 config.json 一行**，不用动代码。
+    """
     cands = []
 
+    # 1) 配置文件指定（最高优先级）
+    conf_adb = cfg("adb_path")
+    if conf_adb:
+        cands.append(os.path.expanduser(str(conf_adb)))
+
+    # 2) 环境变量
     env = os.environ.get("ADB") or os.environ.get("ADB_EXE")
     if env:
         cands.append(env)
 
+    # 3) 常见安装位置
+    tools_dir = cfg("android_tools_dir", r"E:\tools")
     cands += [
-        r"E:\tools\platform-tools\adb.exe",
+        os.path.join(str(tools_dir), "platform-tools", "adb.exe"),
         r"C:\platform-tools\adb.exe",
         r"D:\platform-tools\adb.exe",
         os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk",
@@ -123,6 +173,7 @@ def find_adb() -> str | None:
         if c and os.path.isfile(c):
             return c
 
+    # 4) PATH
     on_path = shutil.which("adb")
     if on_path:
         return on_path

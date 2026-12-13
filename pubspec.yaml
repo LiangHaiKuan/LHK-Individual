@@ -5,7 +5,7 @@ publish_to: 'none'
 # 后面的 +12 是构建号（versionCode）。云端编译会用 GitHub 运行序号覆盖它，
 # 所以每次编译构建号一定变大 —— 覆盖安装不用先卸载。
 # 想手动抬版本：python tools\set_app.py --bump
-version: 1.2.1+13
+version: 1.2.2+14
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

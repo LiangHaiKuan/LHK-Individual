@@ -29,7 +29,7 @@ _console.setup()
 import _common as C  # noqa: E402
 import _gh_api  # noqa: E402
 
-REPO = "LiangHaiKuan/LHK-Individual"
+REPO = C.cfg("repo", "LiangHaiKuan/LHK-Individual")
 TOKEN_FILE = os.path.join(os.environ.get("USERPROFILE", ""), ".lhk_token")
 
 
