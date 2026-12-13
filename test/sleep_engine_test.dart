@@ -406,10 +406,10 @@ void main() {
       expect(texts.contains('左膝盖'), isFalse, reason: '固定模式不该出现膝盖');
     });
 
-    test('完整七对：七种部位都出现', () {
+    test('完整 15 对：所有部位都出现', () {
       final ScriptResult r = ScriptBuilder(seed: 12).body(BodyConfig(
         useFullList: true,
-        minutes: 10,
+        minutes: 30,
         reminderEvery: const NumOption.fixed(0),
       ));
       final Set<String> texts = <String>{
@@ -418,6 +418,18 @@ void main() {
       for (final BodyPair p in bodyFull) {
         expect(texts, contains(p.left), reason: '缺少 ${p.left}');
         expect(texts, contains(p.right), reason: '缺少 ${p.right}');
+      }
+    });
+
+    test('部位表正好 15 对 30 个，且都能分出左右', () {
+      expect(bodyFull.length, 15);
+      expect(bodyFullPairCount, 15);
+      for (final BodyPair p in bodyFull) {
+        expect(p.left.startsWith('左'), isTrue, reason: '${p.left} 不是左侧');
+        expect(p.right.startsWith('右'), isTrue, reason: '${p.right} 不是右侧');
+        // 左右必须指同一个位置：去掉"左/右"之后名字要一样
+        expect(p.left.substring(1), p.right.substring(1),
+            reason: '${p.left} 和 ${p.right} 不是同一个部位');
       }
     });
 

@@ -166,18 +166,34 @@ def main() -> int:
     print("\n[三] 身体感受：左/右成对，左侧走左声道")
 
     body_simple = [('左脚', '右脚'), ('左手', '右手')]
-    body_full = [('左脚', '右脚'), ('左膝盖', '右膝盖'), ('左屁股', '右屁股'),
-                 ('左腰', '右腰'), ('左肺', '右肺'), ('左手', '右手'),
-                 ('左胳膊肘', '右胳膊肘')]
+
+    # 完整 15 对，从脚趾到耳朵（和 Dart 里的 bodyFull 顺序一致）
+    body_full = [
+        ('左脚脚趾', '右脚脚趾'), ('左脚脚背', '右脚脚背'),
+        ('左脚脚心', '右脚脚心'), ('左脚脚后跟', '右脚脚后跟'),
+        ('左脚踝', '右脚踝'), ('左小腿', '右小腿'),
+        ('左膝盖', '右膝盖'), ('左大腿', '右大腿'),
+        ('左屁股', '右屁股'), ('左腰', '右腰'), ('左肺', '右肺'),
+        ('左手心', '右手心'), ('左胳膊肘', '右胳膊肘'),
+        ('左肩膀', '右肩膀'), ('左耳朵', '右耳朵'),
+    ]
 
     chk("固定模式是 4 个部位（2 对）", len(body_simple) * 2 == 4, "")
-    chk("完整模式是 7 对", len(body_full) == 7, "")
+    chk("完整模式正好 15 对", len(body_full) == 15, f"实际 {len(body_full)} 对")
+    chk("完整模式共 30 个部位", len(body_full) * 2 == 30, "")
+    chk("所有部位都能分出左右",
+        all(l.startswith('左') and r.startswith('右') for l, r in body_full), "")
+
+    # 打印完整扫描顺序，人工核对是不是"从下到上"
+    print("  完整扫描顺序（从脚到头）：")
+    for i, (l, r) in enumerate(body_full, 1):
+        print(f"    {i:2d}. {l} → {r}")
 
     # 模拟左右交替走完整表
     emitted = []
     pair_idx = 0
     side = 'L'
-    for _ in range(14):
+    for _ in range(30):
         pair = body_full[pair_idx % len(body_full)]
         emitted.append((side, pair[0] if side == 'L' else pair[1]))
         if side == 'R':
@@ -193,9 +209,25 @@ def main() -> int:
         all(s == 'R' for s, t in emitted if t.startswith('右')))
     chk("左右严格交替",
         all(emitted[i][0] != emitted[i + 1][0] for i in range(len(emitted) - 1)))
-    chk("走完 7 对刚好 14 句",
+    chk("走完 15 对刚好 30 句",
         [t for _, t in emitted] ==
         [x for pair in body_full for x in pair], "")
+
+    # 成对校验：每一对的左右必须相邻出现（中间不能插别的部位）
+    ok = True
+    for i in range(0, len(emitted), 2):
+        if i + 1 >= len(emitted):
+            break
+        l_text = emitted[i][1]
+        r_text = emitted[i + 1][1]
+        if not (l_text.startswith('左') and r_text.startswith('右')):
+            ok = False
+        base_l = l_text[1:]
+        base_r = r_text[1:]
+        if base_l != base_r:
+            ok = False
+            print(f"    不成对：{l_text} / {r_text}")
+    chk("左右部位严格成对（同一位置）", ok, "")
 
     # ══════════════════ 四、随机数字 ══════════════════
     print("\n[四] 随机数字：0~10，可猜")

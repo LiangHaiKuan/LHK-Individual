@@ -69,9 +69,9 @@ class _CountPageState extends SleepModePageState<CountPage> {
           children: <Widget>[
             OptionRow<NumOption>(
               label: '句后停顿',
-              hint: '随机时 3~6 秒',
+              hint: '随机时 2~6 秒',
               value: _gap,
-              options: numOptions(<int>[3, 4, 5, 6]),
+              options: numOptions(<int>[1, 2, 3, 4, 5, 6]),
               display: (NumOption o) =>
                   o.isRandom ? '随机' : '${o.value} 秒',
               onPick: (NumOption o) => setState(() => _gap = o),
@@ -175,8 +175,8 @@ class _PrepTip extends StatelessWidget {
       child: Text(
         '生成 $minutes 分钟音频，大约要 $roughly 分钟准备。'
         '系统 TTS 要先逐句合成，再拼接。',
-        style: TextStyle(
-          color: SleepTheme.dim.withOpacity(0.7),
+        style: const TextStyle(
+          color: SleepTheme.textDim,
           fontSize: 11,
           height: 1.7,
         ),

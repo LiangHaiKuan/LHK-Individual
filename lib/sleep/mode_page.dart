@@ -221,7 +221,7 @@ abstract class SleepModePageState<T extends SleepModePage>
           const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
-            height: 52,
+            height: 54,
             child: ElevatedButton(
               onPressed: stopPlay,
               style: ElevatedButton.styleFrom(
@@ -230,15 +230,19 @@ abstract class SleepModePageState<T extends SleepModePage>
                 elevation: 0,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
-                  side: BorderSide(
-                    color: SleepTheme.accent.withOpacity(0.4),
-                    width: 0.8,
+                  side: const BorderSide(
+                    color: SleepTheme.accent,
+                    width: 1.1,
                   ),
                 ),
               ),
               child: const Text(
                 '停 止',
-                style: TextStyle(fontSize: 15, letterSpacing: 3),
+                style: TextStyle(
+                  fontSize: 15,
+                  letterSpacing: 3,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
           ),
@@ -254,17 +258,17 @@ abstract class SleepModePageState<T extends SleepModePage>
             padding: const EdgeInsets.all(12),
             margin: const EdgeInsets.only(bottom: 14),
             decoration: BoxDecoration(
-              color: const Color(0xFF2A1E18),
+              color: const Color(0xFF3A2A20),
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: const Color(0xFFB07A5A).withOpacity(0.3),
-                width: 0.5,
+                color: const Color(0xFFC08A68),
+                width: 0.8,
               ),
             ),
             child: Text(
               errorMsg!,
               style: const TextStyle(
-                color: Color(0xFFB0A090),
+                color: Color(0xFFE0C8B4),
                 fontSize: 12,
                 height: 1.6,
               ),
@@ -333,12 +337,17 @@ abstract class SleepModePageState<T extends SleepModePage>
             // 操作区固定在底部，不用滚到底才找得到按钮
             Container(
               padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
-              decoration: BoxDecoration(
-                color: SleepTheme.bg,
+              decoration: const BoxDecoration(
+                // 底部操作区用比背景更深的一层，和滚动区分开，
+                // 让人一眼看出"这块不跟着滚"。
+                color: SleepTheme.bgDeep,
                 border: Border(
                   top: BorderSide(
-                    color: Colors.white.withOpacity(0.05),
-                    width: 0.5,
+                    // 这里用 cardBorder 而不是 chipBorder：
+                    // chipBorder 现在是给"选项按钮"用的，很亮（5E6878），
+                    // 拿来画分隔线会抢眼睛。
+                    color: SleepTheme.cardBorder,
+                    width: 1.0,
                   ),
                 ),
               ),

@@ -219,16 +219,51 @@ const List<BodyPair> bodySimple = <BodyPair>[
   BodyPair('左手', '右手'),
 ];
 
-/// 完整七对。用户原话顺序：脚、膝盖、屁股、腰、肺、手、胳膊肘。
+/// 完整扫描表：**15 对，从脚到头**。
+///
+/// 为什么是这 15 个
+/// ----------------
+/// 选部位有三条硬标准，缺一条就不该出现在这张表里：
+///
+///   1. **能明确分出左右**。像"后背""肚子"这种居中的部位，
+///      听到"左后背"大多数人根本感觉不到区别，占了位置还没用。
+///   2. **听名字就知道在哪**。不用想、不用回忆解剖学。
+///      "左腓肠肌"是准确的，但半夜听到得先翻译一遍，注意力就散了。
+///   3. **能真的"感觉到"**。胳膊肘、膝盖、脚趾这种有明确触感的位置，
+///      跟着指令把注意力放过去，才有"被引导"的效果；
+///      纯抽象的部位（比如"左肩胛骨内侧缘"）做不到。
+///
+/// 排列顺序严格按**身体扫描**的惯例：从脚指头开始往上走，
+/// 一直到额头。这是正念/身体扫描里最通用的方向 ——
+/// 从最远端开始，注意力一路往上收，人容易慢慢沉下来。
+/// 反过来从上往下会让人越来越"清醒"，不适合助眠。
+///
+/// 原来那 7 个是用户随口给的，现在按上面的标准补齐到 15 对。
 const List<BodyPair> bodyFull = <BodyPair>[
-  BodyPair('左脚', '右脚'),
+  // ── 脚（最远端，从这里开始）──
+  BodyPair('左脚脚趾', '右脚脚趾'),
+  BodyPair('左脚脚背', '右脚脚背'),
+  BodyPair('左脚脚心', '右脚脚心'),
+  BodyPair('左脚脚后跟', '右脚脚后跟'),
+  BodyPair('左脚踝', '右脚踝'),
+  // ── 腿 ──
+  BodyPair('左小腿', '右小腿'),
   BodyPair('左膝盖', '右膝盖'),
+  BodyPair('左大腿', '右大腿'),
+  // ── 躯干 ──
   BodyPair('左屁股', '右屁股'),
   BodyPair('左腰', '右腰'),
   BodyPair('左肺', '右肺'),
-  BodyPair('左手', '右手'),
+  // ── 上肢 ──
+  BodyPair('左手心', '右手心'),
   BodyPair('左胳膊肘', '右胳膊肘'),
+  BodyPair('左肩膀', '右肩膀'),
+  // ── 头（最后一站）──
+  BodyPair('左耳朵', '右耳朵'),
 ];
+
+/// 这张表的对数（= 15），方便别处引用时不会数错。
+const int bodyFullPairCount = 15;
 
 // ────────────────────────────────────────────────────────────
 // 生成结果
@@ -268,7 +303,7 @@ class ScriptBuilder {
   /// 从胡思乱想里拉回来。正数到 100 太顺、不用脑子；到顶倒回来，
   /// 大脑要开始做减法，那点运算量正好够"占住"，又不至于让人紧张。
   ScriptResult count(CountConfig cfg) {
-    final int gapSec = cfg.gap.resolve(_rnd, 3, 6);
+    final int gapSec = cfg.gap.resolve(_rnd, 2, 6);
     final int peak = cfg.peak.clamp(10, 999);
     final int minutes = cfg.minutes.clamp(1, 170);
     final int totalMs = minutes * 60 * 1000;
@@ -355,14 +390,18 @@ class ScriptBuilder {
   // ── 身体感受 ──
 
   ScriptResult body(BodyConfig cfg) {
-    final int gapSec = cfg.gap.resolve(_rnd, 3, 6);
+    final int gapSec = cfg.gap.resolve(_rnd, 2, 6);
     final int minutes = cfg.minutes.clamp(1, 170);
     final int totalMs = minutes * 60 * 1000;
     final int remindEvery =
         cfg.reminderEvery.isOff ? 0 : cfg.reminderEvery.resolve(_rnd, 4, 8);
     final int lineCost = _lineCostMs(gapSec);
 
-    // 用户说的"固定四个"= 脚 + 手；"其他"= 完整七对
+    // 用户说的"固定四个"= 脚 + 手；"其他"= 完整 15 对（从脚趾到耳朵）
+    //
+    // 这里有个容易搞错的细节：pairIdx 只在**右侧报完**时才 +1，
+    // 保证"左脚 → 右脚"始终是同一对，不会出现"左脚 → 右膝盖"。
+    // 每侧连报 2 句时是"左脚 左脚 → 右脚 右脚"，仍然成对。
     final List<BodyPair> pairs = cfg.useFullList ? bodyFull : bodySimple;
 
     final List<ScriptLine> out = <ScriptLine>[];
@@ -424,7 +463,9 @@ class ScriptBuilder {
         '停顿': '$gapSec 秒',
         '每侧句数':
             cfg.linesPerSide.isRandom ? '随机 1~2' : '$linesPerSideNow 句',
-        '部位': cfg.useFullList ? '完整 7 对' : '固定 4 个（脚/手）',
+        '部位': cfg.useFullList
+            ? '完整 $bodyFullPairCount 对（${bodyFullPairCount * 2} 个）'
+            : '固定 4 个（脚/手）',
         '时长': '$minutes 分钟',
         '提醒': remindEvery == 0 ? '关' : '每 $remindEvery 句',
       },
@@ -443,7 +484,7 @@ class ScriptBuilder {
   /// 这样听的人能摸到大致的走向（"它在往上走"），但算不准具体是几，
   /// 正好需要动一下脑子。用户的原话就是"我就去猜你可能下一个数说什么"。
   ScriptResult randomNumbers(RandomConfig cfg) {
-    final int gapSec = cfg.gap.resolve(_rnd, 3, 6);
+    final int gapSec = cfg.gap.resolve(_rnd, 2, 6);
     final int minutes = cfg.minutes.clamp(1, 170);
     final int totalMs = minutes * 60 * 1000;
     final int remindEvery =

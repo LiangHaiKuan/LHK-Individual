@@ -39,7 +39,7 @@ class SleepHomePage extends StatelessWidget {
               Text(
                 '戴耳机 · 左右声道交替',
                 style: TextStyle(
-                  color: SleepTheme.dim.withOpacity(0.9),
+                  color: SleepTheme.dim,
                   fontSize: 12,
                   letterSpacing: 1.5,
                 ),
@@ -71,7 +71,7 @@ class SleepHomePage extends StatelessWidget {
                 child: Text(
                   '每句之间停顿 4 秒（可调）· 到期自动结束',
                   style: TextStyle(
-                    color: SleepTheme.dim.withOpacity(0.55),
+                    color: SleepTheme.textDim,
                     fontSize: 11,
                     letterSpacing: 0.5,
                   ),
@@ -107,18 +107,19 @@ class _ModeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: Colors.transparent,
+      color: SleepTheme.surface,
+      borderRadius: BorderRadius.circular(14),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
+        splashColor: SleepTheme.accent.withOpacity(0.12),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
           decoration: BoxDecoration(
-            color: SleepTheme.surface.withOpacity(0.7),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: Colors.white.withOpacity(0.06),
-              width: 0.5,
+              color: SleepTheme.cardBorder,
+              width: 1.0,
             ),
           ),
           child: Row(
@@ -127,7 +128,7 @@ class _ModeCard extends StatelessWidget {
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: SleepTheme.selected.withOpacity(0.8),
+                  color: SleepTheme.selected,
                   borderRadius: BorderRadius.circular(11),
                 ),
                 child: Icon(icon, color: SleepTheme.accentBright, size: 22),
@@ -149,7 +150,7 @@ class _ModeCard extends StatelessWidget {
                     Text(
                       desc,
                       style: TextStyle(
-                        color: SleepTheme.dim.withOpacity(0.85),
+                        color: SleepTheme.dim,
                         fontSize: 11.5,
                       ),
                     ),
@@ -158,7 +159,7 @@ class _ModeCard extends StatelessWidget {
               ),
               Icon(
                 Icons.chevron_right_rounded,
-                color: SleepTheme.dim.withOpacity(0.5),
+                color: SleepTheme.dim,
                 size: 20,
               ),
             ],

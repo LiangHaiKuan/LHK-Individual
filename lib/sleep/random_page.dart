@@ -101,7 +101,7 @@ class _RandomNumberPageState
               label: '句后停顿',
               hint: '越长，思考时间越充裕',
               value: _gap,
-              options: numOptions(<int>[3, 4, 5, 6, 8]),
+              options: numOptions(<int>[2, 3, 4, 5, 6, 8]),
               display: (NumOption o) =>
                   o.isRandom ? '随机' : '${o.value} 秒',
               onPick: (NumOption o) => setState(() => _gap = o),

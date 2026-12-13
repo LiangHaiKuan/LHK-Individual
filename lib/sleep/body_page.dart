@@ -60,9 +60,6 @@ class _BodyPageState extends SleepModePageState<BodyPage> {
   @override
   Widget build(BuildContext context) {
     final List<BodyPair> pairs = _useFullList ? bodyFull : bodySimple;
-    final String seq = pairs
-        .map((BodyPair p) => '${p.left} ${p.right}')
-        .join(' → ');
 
     return buildScaffold(
       subtitle: '左侧走左耳，右侧走右耳',
@@ -70,25 +67,66 @@ class _BodyPageState extends SleepModePageState<BodyPage> {
         SettingCard(
           title: '扫描范围',
           note: _useFullList
-              ? '完整 7 对：脚、膝盖、屁股、腰、肺、手、胳膊肘'
-              : '固定 4 个：脚 + 手（用户说的"固定四个"）',
+              ? '完整 15 对（30 个部位），从脚趾一路扫到耳朵'
+              : '固定 4 个：脚 + 手，反复循环',
           children: <Widget>[
             OptionRow<bool>(
               label: '部位',
               value: _useFullList,
               options: const <bool>[false, true],
-              display: (bool v) => v ? '完整 7 对' : '固定 4 个',
+              display: (bool v) => v ? '完整 15 对' : '固定 4 个',
               onPick: (bool v) => setState(() => _useFullList = v),
             ),
-            const SizedBox(height: 12),
-            Text(
-              seq,
-              style: TextStyle(
-                color: SleepTheme.dim.withOpacity(0.8),
-                fontSize: 11.5,
-                height: 1.9,
-              ),
-            ),
+            const SizedBox(height: 14),
+            // 15 对用 "→" 连成一串会很长，改成每对一行、带序号。
+            // 这样用户能一眼看出扫描顺序是"从下往上"。
+            ...List<Widget>.generate(pairs.length, (int i) {
+              final BodyPair p = pairs[i];
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 3),
+                child: Row(
+                  children: <Widget>[
+                    SizedBox(
+                      width: 22,
+                      child: Text(
+                        '${i + 1}',
+                        style: const TextStyle(
+                          color: SleepTheme.textDim,
+                          fontSize: 10.5,
+                          fontFeatures: <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Text(
+                      p.left,
+                      style: const TextStyle(
+                        color: SleepTheme.dim,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 6),
+                      child: Text(
+                        '→',
+                        style: TextStyle(
+                          color: SleepTheme.textDim,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      p.right,
+                      style: const TextStyle(
+                        color: SleepTheme.dim,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
           ],
         ),
         const SizedBox(height: 12),
@@ -97,9 +135,9 @@ class _BodyPageState extends SleepModePageState<BodyPage> {
           children: <Widget>[
             OptionRow<NumOption>(
               label: '句后停顿',
-              hint: '随机时 3~6 秒',
+              hint: '随机时 2~6 秒',
               value: _gap,
-              options: numOptions(<int>[3, 4, 5, 6]),
+              options: numOptions(<int>[1, 2, 3, 4, 5, 6]),
               display: (NumOption o) =>
                   o.isRandom ? '随机' : '${o.value} 秒',
               onPick: (NumOption o) => setState(() => _gap = o),
