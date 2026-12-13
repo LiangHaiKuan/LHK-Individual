@@ -39,6 +39,12 @@ jobs:
     permissions:
       contents: write
 
+    # 连推两次代码时，让后一次等前一次跑完，别同时写 latest 那个 Release
+    # （官方文档明确要求：多个 publisher 碰同一个 tag 必须串行）
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+
     # 注意：`secrets` 上下文不能直接写在 steps.if 里（GitHub 不允许，
     # 写了会解析失败）。所以先落到 job 级 env，再用 env.XXX 判断。
     env:
@@ -239,7 +245,7 @@ jobs:
       # ────────────────────────────────────────────────
       - name: 更新「最新版」下载页
         if: ${{ github.event_name == 'push' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: latest
           name: 最新版（每次 main 编译自动更新）

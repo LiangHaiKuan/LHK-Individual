@@ -43,6 +43,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
+    # 同一 tag 只能有一个 publisher 在写，否则 GitHub 的资源 API 可能打架
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
+
     env:
       KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -149,7 +154,7 @@ jobs:
           echo "文件: $OUT ($(du -h "build/$OUT" | cut -f1))"
 
       - name: 创建 / 更新 Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.name.outputs.tag }}
           name: ${{ steps.name.outputs.tag }}
