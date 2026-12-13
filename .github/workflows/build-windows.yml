@@ -1,23 +1,22 @@
 name: 编译 Windows 桌面版（试验）
 
-# 目的：验证「这个工程能不能不改代码就跑在电脑上」。
+# 目的：验证「这个工程能不能不改 lib/ 代码就跑在电脑上」。
 #
-# 结论先说：**能跑，但不是"不用改代码"。** 需要做三件准备：
-#   1. 加一个 windows/ 目录（Flutter 用它放平台壳，代码不用动）
-#   2. 编出来的产物跟 Android 完全独立（一个 exe 文件夹）
-#   3. 手机才有的东西（长按定位、点击追踪）在桌面端意义不同，
-#      要能优雅降级，不能崩
+# 结论先说：**能跑，但需要补一层平台壳。**
+#   Flutter 的架构是「一份 Dart 代码 + 每个平台一个壳」。
+#   lib/ 里的业务代码一行都不用改，但要有一个 windows/ 目录
+#   告诉 Windows 怎么启动它。这个目录由 flutter create 自动生成，
+#   之后就一直留在仓库里。
 #
-# 为什么用云端编：
-#   编 Windows 桌面版需要 Flutter SDK（约 1.5 GB）+ Visual Studio 生成工具
-#   （约 3~6 GB）。你本机没装，装一次很久。云端 windows-latest 自带这些，
-#   免费编一次试试最省事。
+# 为什么要云端编：
+#   编 Windows 桌面版需要 Flutter SDK（约 1.5 GB）+ Visual Studio C++ 生成
+#   工具（约 3~6 GB）。本机没装，装一次很久。云端 windows-latest 自带，
+#   免费编一次最省事。
 #
-# 产物：一个 zip，解压后双击 exe 就能跑。不用装 Python/Flutter。
+# 产物：一个 zip，解压后双击 exe 就能跑，不用装 Python / Flutter。
 
 on:
-  # 临时：push 也跑一次，用来验证能不能编出来。验证通过后可以删掉这一段，
-  # 只保留 workflow_dispatch 手动触发。
+  # 临时：push 也跑一次，验证完可以删掉这一段只留手动触发
   push:
     paths:
       - '.github/workflows/build-windows.yml'
@@ -25,9 +24,11 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: 'debug 包体大但带符号；release 更小更快'
+        description: 'release 更小更快；debug 带符号但大很多'
         type: choice
-        options: [release, debug]
+        options:
+          - release
+          - debug
         default: release
 
 jobs:
@@ -39,6 +40,12 @@ jobs:
       - name: 拉取代码
         uses: actions/checkout@v4
 
+      - name: 备份 lib 目录（防止 flutter create 覆盖）
+        shell: bash
+        run: |
+          cp -r lib lib_backup
+          echo "已备份 lib/"
+
       - name: 安装 Flutter（stable）
         uses: subosito/flutter-action@v2
         with:
@@ -46,17 +53,26 @@ jobs:
           cache: true
 
       - name: 看一眼环境
+        shell: bash
         run: |
           flutter --version
           flutter config --enable-windows-desktop
 
       - name: 生成 windows 平台壳
+        shell: bash
         run: |
-          # 关键：只要 windows 平台，不要重新生成 lib/（那会覆盖我们的代码）
-          # flutter create 遇到已有 lib/ 不会覆盖，但为保险先备份
           flutter create --platforms=windows --org com.lhk --project-name lhk_base .
 
+      - name: 确认 lib 没被改
+        shell: bash
+        run: |
+          diff -r lib lib_backup && echo "lib 完全没变 ✓"
+          echo
+          echo "=== windows 目录 ==="
+          ls -1 windows/
+
       - name: 拉依赖
+        shell: bash
         run: flutter pub get
 
       - name: 读版本号
@@ -67,61 +83,95 @@ jobs:
           echo "version=$V" >> $GITHUB_OUTPUT
           echo "版本: $V"
 
-      - name: 编译
+      - name: 编译（release）
+        if: ${{ inputs.build_mode == 'release' || inputs.build_mode == '' }}
+        shell: bash
         run: |
-          flutter build windows --${{ inputs.build_mode }} `
-            --build-name="${{ steps.ver.outputs.version }}" `
-            --build-number=${{ github.run_number }} `
-            --dart-define=APP_NAME="调试基座" `
-            --dart-define=APP_VERSION="${{ steps.ver.outputs.version }}" `
-            --dart-define=BRANCH=${{ github.ref_name }} `
+          flutter build windows --release \
+            --build-name="${{ steps.ver.outputs.version }}" \
+            --build-number=${{ github.run_number }} \
+            --dart-define=APP_NAME="调试基座" \
+            --dart-define=APP_VERSION="${{ steps.ver.outputs.version }}" \
+            --dart-define=BRANCH=${{ github.ref_name }} \
             --dart-define=LOG_IN_RELEASE=true
 
-      - name: 检查产物
+      - name: 编译（debug）
+        if: ${{ inputs.build_mode == 'debug' }}
         shell: bash
         run: |
-          echo "=== 产物目录 ==="
-          ls -la build/windows/x64/runner/Release/ || ls -la build/windows/runner/Release/
-          echo
-          echo "=== 总大小 ==="
-          du -sh build/windows/x64/runner/Release/ 2>/dev/null || du -sh build/windows/runner/Release/
+          flutter build windows --debug \
+            --build-name="${{ steps.ver.outputs.version }}" \
+            --build-number=${{ github.run_number }} \
+            --dart-define=APP_NAME="调试基座" \
+            --dart-define=APP_VERSION="${{ steps.ver.outputs.version }}" \
+            --dart-define=BRANCH=${{ github.ref_name }} \
+            --dart-define=LOG_IN_RELEASE=true
 
-      - name: 打成 zip
+      - name: 找产物
+        id: find
         shell: bash
         run: |
-          SRC="build/windows/x64/runner/Release"
-          if [ ! -d "$SRC" ]; then SRC="build/windows/runner/Release"; fi
-          echo "打包 $SRC"
-          cd "$SRC"
-          # 带上一个使用说明
-          cat > 怎么用.txt <<'TXT'
+          for d in build/windows/x64/runner/Release \
+                   build/windows/x64/runner/Debug \
+                   build/windows/runner/Release \
+                   build/windows/runner/Debug; do
+            if [ -d "$d" ]; then
+              echo "找到产物：$d"
+              ls -la "$d"
+              du -sh "$d"
+              echo "dir=$d" >> $GITHUB_OUTPUT
+              exit 0
+            fi
+          done
+          echo "::error::没找到编译产物，看上面的编译日志"
+          exit 1
+
+      - name: 写一份使用说明
+        shell: bash
+        run: |
+          cat > "${{ steps.find.outputs.dir }}/怎么用.txt" <<'TXT'
 调试基座 · Windows 桌面版
-========================
+=========================
 
-1. 把整个文件夹解压到任意位置（不要只拿 exe，旁边的 dll 和 data 都要）
+1. 把整个文件夹解压到任意位置
+   （不要只拿 exe，旁边的 dll 和 data 文件夹都要带着）
 2. 双击 lhk_base.exe 运行
-3. 第一次运行 Windows 可能弹"已保护你的电脑"：
+3. 第一次运行 Windows 可能弹「已保护你的电脑」：
    点「更多信息」→「仍要运行」
 
-跟手机版的关系
---------------
-这是同一个工程编的，代码完全一样，但**数据不互通**。
-电脑版主要用来验证界面和逻辑，日志通道也能跑（电脑自己当服务端）。
+跟手机版什么关系
+----------------
+同一个工程编的，lib/ 代码完全一样，但数据不互通。
+电脑版主要用来验证界面和逻辑。
+日志通道也能跑：电脑自己当服务端，手机上也能连过来。
 
-手机上才有的功能（长按定位、点击追踪）在电脑上：
-· 长按 → 鼠标左键按住不放
+手机上才有的手势在电脑上：
+· 长按 3 秒 / 5 秒 → 鼠标左键按住不放
 · 点击追踪 → 照常工作
 
-有问题就把日志发我。
+有问题把日志发给我。
 TXT
-          cd - > /dev/null
-          7z a -tzip "调试基座-windows.zip" "$SRC/*" > /dev/null || \
-            powershell -Command "Compress-Archive -Path '$SRC/*' -DestinationPath '调试基座-windows.zip' -Force"
-          ls -lh 调试基座-windows.zip
+          echo "说明已写入"
+
+      - name: 打包 zip
+        id: zip
+        shell: bash
+        run: |
+          D="${{ steps.find.outputs.dir }}"
+          NAME="$(basename "$D")"
+          cd "$(dirname "$D")"
+          7z a -tzip "调试基座-windows-${NAME}.zip" "${NAME}/*" > /dev/null
+          ls -lh "调试基座-windows-${NAME}.zip"
+          echo "zip=$(pwd)/调试基座-windows-${NAME}.zip" >> $GITHUB_OUTPUT
 
       - name: 上传
         uses: actions/upload-artifact@v4
         with:
           name: 调试基座-windows-桌面版
-          path: 调试基座-windows.zip
+          path: ${{ steps.zip.outputs.zip }}
           retention-days: 30
+
+      - name: 清理
+        if: always()
+        shell: bash
+        run: rm -rf lib_backup
