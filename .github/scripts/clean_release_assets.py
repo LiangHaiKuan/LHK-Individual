@@ -80,8 +80,27 @@ def main() -> int:
     print("[clean] 当前 apk 附件 %d 个：%s" % (
         len(apks), ", ".join(a["name"] for a in apks) or "（无）"))
 
+    # 第一步：删掉名字里不带构建号的老附件（比如早期的 app-release.apk）。
+    # 那些是"固定文件名覆盖"时代的残骸，留着只会让人下错。
+    legacy = [a for a in apks if build_number(a.get("name", "")) == 0]
+    kept_apks = []
+    for a in apks:
+        if a in legacy:
+            rid = a.get("id")
+            if not rid:
+                continue
+            got = req("%s/repos/%s/releases/assets/%s" % (API, args.repo, rid),
+                      token, method="DELETE")
+            if got is None:
+                print("[clean]   x 旧格式 %s 没删掉（不影响使用）" % a["name"])
+            else:
+                print("[clean]   v 旧格式 %s 已删（不带构建号的老残骸）" % a["name"])
+        else:
+            kept_apks.append(a)
+
+    apks = kept_apks
     if len(apks) <= args.keep:
-        print("[clean] 不用清理（上限 %d）" % args.keep)
+        print("[clean] 保留 %d 个，不用再清理（上限 %d）" % (len(apks), args.keep))
         return 0
 
     # 按构建号从新到旧，留前 keep 个，其余删掉
