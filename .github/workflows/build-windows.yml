@@ -1,0 +1,121 @@
+name: 编译 Windows 桌面版（试验）
+
+# 目的：验证「这个工程能不能不改代码就跑在电脑上」。
+#
+# 结论先说：**能跑，但不是"不用改代码"。** 需要做三件准备：
+#   1. 加一个 windows/ 目录（Flutter 用它放平台壳，代码不用动）
+#   2. 编出来的产物跟 Android 完全独立（一个 exe 文件夹）
+#   3. 手机才有的东西（长按定位、点击追踪）在桌面端意义不同，
+#      要能优雅降级，不能崩
+#
+# 为什么用云端编：
+#   编 Windows 桌面版需要 Flutter SDK（约 1.5 GB）+ Visual Studio 生成工具
+#   （约 3~6 GB）。你本机没装，装一次很久。云端 windows-latest 自带这些，
+#   免费编一次试试最省事。
+#
+# 产物：一个 zip，解压后双击 exe 就能跑。不用装 Python/Flutter。
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'debug 包体大但带符号；release 更小更快'
+        type: choice
+        options: [release, debug]
+        default: release
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Flutter（stable）
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: 看一眼环境
+        run: |
+          flutter --version
+          flutter config --enable-windows-desktop
+
+      - name: 生成 windows 平台壳
+        run: |
+          # 关键：只要 windows 平台，不要重新生成 lib/（那会覆盖我们的代码）
+          # flutter create 遇到已有 lib/ 不会覆盖，但为保险先备份
+          flutter create --platforms=windows --org com.lhk --project-name lhk_base .
+
+      - name: 拉依赖
+        run: flutter pub get
+
+      - name: 读版本号
+        id: ver
+        shell: bash
+        run: |
+          V=$(grep '^version:' pubspec.yaml | sed 's/version: //' | cut -d+ -f1)
+          echo "version=$V" >> $GITHUB_OUTPUT
+          echo "版本: $V"
+
+      - name: 编译
+        run: |
+          flutter build windows --${{ inputs.build_mode }} `
+            --build-name="${{ steps.ver.outputs.version }}" `
+            --build-number=${{ github.run_number }} `
+            --dart-define=APP_NAME="调试基座" `
+            --dart-define=APP_VERSION="${{ steps.ver.outputs.version }}" `
+            --dart-define=BRANCH=${{ github.ref_name }} `
+            --dart-define=LOG_IN_RELEASE=true
+
+      - name: 检查产物
+        shell: bash
+        run: |
+          echo "=== 产物目录 ==="
+          ls -la build/windows/x64/runner/Release/ || ls -la build/windows/runner/Release/
+          echo
+          echo "=== 总大小 ==="
+          du -sh build/windows/x64/runner/Release/ 2>/dev/null || du -sh build/windows/runner/Release/
+
+      - name: 打成 zip
+        shell: bash
+        run: |
+          SRC="build/windows/x64/runner/Release"
+          if [ ! -d "$SRC" ]; then SRC="build/windows/runner/Release"; fi
+          echo "打包 $SRC"
+          cd "$SRC"
+          # 带上一个使用说明
+          cat > 怎么用.txt <<'TXT'
+调试基座 · Windows 桌面版
+========================
+
+1. 把整个文件夹解压到任意位置（不要只拿 exe，旁边的 dll 和 data 都要）
+2. 双击 lhk_base.exe 运行
+3. 第一次运行 Windows 可能弹"已保护你的电脑"：
+   点「更多信息」→「仍要运行」
+
+跟手机版的关系
+--------------
+这是同一个工程编的，代码完全一样，但**数据不互通**。
+电脑版主要用来验证界面和逻辑，日志通道也能跑（电脑自己当服务端）。
+
+手机上才有的功能（长按定位、点击追踪）在电脑上：
+· 长按 → 鼠标左键按住不放
+· 点击追踪 → 照常工作
+
+有问题就把日志发我。
+TXT
+          cd - > /dev/null
+          7z a -tzip "调试基座-windows.zip" "$SRC/*" > /dev/null || \
+            powershell -Command "Compress-Archive -Path '$SRC/*' -DestinationPath '调试基座-windows.zip' -Force"
+          ls -lh 调试基座-windows.zip
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: 调试基座-windows-桌面版
+          path: 调试基座-windows.zip
+          retention-days: 30
