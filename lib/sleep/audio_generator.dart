@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 
 import '../debug/log_bus.dart';
+import 'audio_library.dart';
 import 'script.dart';
 import 'tts_synth.dart';
 import 'wav_builder.dart';
@@ -169,25 +170,20 @@ class AudioGenerator {
     if (_cancelled) throw const GenerateCancelled();
 
     // ── 写盘 ──
-    final String outPath = '${work.path}/$fileName';
+    //
+    // 成品写到**音频库目录**（app 文档目录下），不是临时目录。
+    //
+    // 用户要播放列表，所以每次生成的音频都要留着，不能删。
+    // 临时目录（work）会被系统随时清掉，放那里迟早丢。
+    final String outPath = await AudioLibrary.instance.newFilePath(fileName);
     final File out = File(outPath);
     await out.writeAsBytes(wav.build(), flush: true);
 
-    // 清掉旧文件，只留刚生成的这一个。
-    //
-    // 两种情况都要清：
-    //   · seg_ 开头的临时分段（上一次被取消、或换了参数导致字集合变了）
-    //   · 上一版的成品（文件名带时间戳，不删就会一直累积，
-    //     30 分钟一个大约 30MB，几天就把手机塞满）
+    // 只清临时分段，**不碰成品**。
     try {
       await for (final FileSystemEntity e in work.list()) {
-        // 只认文件名前缀，不按路径分隔符判断 —— Windows 上是反斜杠，
-        // 用 contains('/seg_') 会一个都匹配不到。
         final String base = e.path.split(RegExp(r'[/\\]')).last;
-        if (e.path == outPath) continue; // 刚写的这个别删
-        final bool stale =
-            base.startsWith('seg_') || base.startsWith('sleep_');
-        if (e is File && stale) {
+        if (e is File && base.startsWith('seg_')) {
           try {
             await e.delete();
           } catch (_) {

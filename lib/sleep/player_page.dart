@@ -1,0 +1,699 @@
+import 'package:flutter/material.dart';
+
+import 'audio_library.dart';
+import 'sleep_player.dart';
+import 'sleep_widgets.dart';
+
+/// 播放界面。
+///
+/// 用户要求："生成之后直接就跳转到播放界面，播放界面就是一个滚动条
+/// 可以拖进度快慢，然后播放暂停，然后定时，单曲循环、列表循环。
+/// 播放器该有的功能都有。"
+///
+/// 所以这里的布局按主流播放器的习惯来：
+///   上：曲目信息（哪一版、什么参数、什么时候生成的）
+///   中：进度条 + 时间
+///   下：上一首 / 播放暂停 / 下一首
+///   再下：循环模式 + 定时
+class PlayerPage extends StatefulWidget {
+  const PlayerPage({super.key});
+
+  /// 路由名。给 pushReplacement 用，避免栈里叠多个播放页。
+  static const String routeName = '/sleep/player';
+
+  @override
+  State<PlayerPage> createState() => _PlayerPageState();
+}
+
+class _PlayerPageState extends State<PlayerPage> {
+  final SleepPlayer _p = SleepPlayer.instance;
+
+  /// 拖动进度条时的临时位置。拖动过程中不要被播放进度覆盖，
+  /// 否则手指还没松开，滑块就被拽回去了。
+  double? _dragging;
+
+  @override
+  void initState() {
+    super.initState();
+    _p.addListener(_onChanged);
+  }
+
+  @override
+  void dispose() {
+    _p.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final AudioTrack? t = _p.current;
+
+    return Scaffold(
+      backgroundColor: SleepTheme.bg,
+      appBar: AppBar(
+        backgroundColor: SleepTheme.bg,
+        elevation: 0,
+        iconTheme: const IconThemeData(color: SleepTheme.accentBright),
+        title: const Text(
+          '正在播放',
+          style: TextStyle(
+            color: SleepTheme.text,
+            fontSize: 16,
+            letterSpacing: 3,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+        actions: <Widget>[
+          IconButton(
+            tooltip: '播放列表',
+            icon: const Icon(Icons.queue_music_rounded, size: 22),
+            onPressed: _openQueue,
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: t == null
+            ? const Center(
+                child: Text(
+                  '播放列表是空的\n去生成一段音频吧',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: SleepTheme.textDim,
+                    fontSize: 13,
+                    height: 2,
+                  ),
+                ),
+              )
+            : Padding(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+                child: Column(
+                  children: <Widget>[
+                    const Spacer(flex: 2),
+                    _cover(t),
+                    const Spacer(flex: 2),
+                    _progressArea(),
+                    const SizedBox(height: 22),
+                    _controls(),
+                    const SizedBox(height: 26),
+                    _bottomBar(),
+                    const Spacer(flex: 3),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
+  // ── 封面 / 曲目信息 ──
+
+  Widget _cover(AudioTrack t) {
+    return Column(
+      children: <Widget>[
+        // 用一块渐变方块代替专辑封面。
+        // 不放图：这是工具，不是音乐 App，放张抽象图只是干扰。
+        Container(
+          width: 150,
+          height: 150,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: <Color>[Color(0xFF2C3A4E), Color(0xFF1A1F27)],
+            ),
+            border: Border.all(color: SleepTheme.chipBorder, width: 1),
+          ),
+          child: Center(
+            child: Icon(
+              _iconFor(t.modeKey),
+              size: 52,
+              color: SleepTheme.accent.withOpacity(0.55),
+            ),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Text(
+          t.modeName,
+          style: const TextStyle(
+            color: SleepTheme.text,
+            fontSize: 20,
+            letterSpacing: 4,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          t.summary,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: SleepTheme.dim,
+            fontSize: 12,
+            height: 1.6,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '${t.createdText} · ${t.durationText}',
+          style: const TextStyle(color: SleepTheme.textDim, fontSize: 11),
+        ),
+      ],
+    );
+  }
+
+  static IconData _iconFor(String modeKey) => switch (modeKey) {
+        'count' => Icons.filter_list_rounded,
+        'body' => Icons.self_improvement_rounded,
+        'random' => Icons.casino_outlined,
+        _ => Icons.graphic_eq_rounded,
+      };
+
+  // ── 进度条 ──
+
+  Widget _progressArea() {
+    final Duration total = _p.duration;
+    final double shown = _dragging ?? _p.progress;
+    final Duration pos = _dragging == null
+        ? _p.position
+        : Duration(milliseconds: (total.inMilliseconds * shown).round());
+
+    return Column(
+      children: <Widget>[
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 3,
+            activeTrackColor: SleepTheme.accent,
+            inactiveTrackColor: SleepTheme.chipIdle,
+            thumbColor: SleepTheme.accentBright,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+            overlayColor: SleepTheme.accent.withOpacity(0.12),
+          ),
+          child: Slider(
+            value: shown.clamp(0.0, 1.0),
+            onChangeStart: (double v) {
+              setState(() => _dragging = v);
+            },
+            onChanged: (double v) {
+              // 拖动中只更新 UI，不 seek —— seek 太频繁会卡
+              setState(() => _dragging = v);
+            },
+            onChangeEnd: (double v) async {
+              final Duration target = Duration(
+                milliseconds: (total.inMilliseconds * v).round(),
+              );
+              await _p.seek(target);
+              if (mounted) setState(() => _dragging = null);
+            },
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Text(
+                _fmt(pos),
+                style: const TextStyle(
+                  color: SleepTheme.dim,
+                  fontSize: 12,
+                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+              Text(
+                _fmt(total),
+                style: const TextStyle(
+                  color: SleepTheme.textDim,
+                  fontSize: 12,
+                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── 上一首 / 播放 / 下一首 ──
+
+  Widget _controls() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: <Widget>[
+        _roundButton(
+          icon: Icons.skip_previous_rounded,
+          size: 34,
+          enabled: _p.hasPrevious,
+          onTap: _p.previous,
+        ),
+        const SizedBox(width: 34),
+        // 主按钮：大一圈，实心
+        GestureDetector(
+          onTap: _p.toggle,
+          child: Container(
+            width: 74,
+            height: 74,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: SleepTheme.selected,
+              border: Border.all(color: SleepTheme.accent, width: 1.4),
+            ),
+            child: Icon(
+              _p.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              size: 42,
+              color: SleepTheme.accentBright,
+            ),
+          ),
+        ),
+        const SizedBox(width: 34),
+        _roundButton(
+          icon: Icons.skip_next_rounded,
+          size: 34,
+          enabled: _p.hasNext,
+          onTap: _p.next,
+        ),
+      ],
+    );
+  }
+
+  Widget _roundButton({
+    required IconData icon,
+    required double size,
+    required bool enabled,
+    required Future<void> Function() onTap,
+  }) {
+    return InkResponse(
+      onTap: enabled ? () => onTap() : null,
+      radius: 28,
+      child: Icon(
+        icon,
+        size: size,
+        color: enabled
+            ? SleepTheme.accentBright
+            : SleepTheme.dim.withOpacity(0.35),
+      ),
+    );
+  }
+
+  // ── 循环模式 / 定时 ──
+
+  Widget _bottomBar() {
+    final String? left = _p.sleepRemainingText;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: <Widget>[
+        _pill(
+          icon: _loopIcon(_p.loopMode),
+          label: _p.loopMode.label,
+          active: _p.loopMode != LoopMode.none,
+          onTap: () {
+            _p.cycleLoopMode();
+          },
+        ),
+        _pill(
+          icon: Icons.bedtime_outlined,
+          label: left == null ? '定时关闭' : left,
+          active: left != null,
+          onTap: _pickSleepTimer,
+        ),
+      ],
+    );
+  }
+
+  static IconData _loopIcon(LoopMode m) => switch (m) {
+        LoopMode.none => Icons.arrow_forward_rounded,
+        LoopMode.one => Icons.repeat_one_rounded,
+        LoopMode.all => Icons.repeat_rounded,
+        LoopMode.shuffle => Icons.shuffle_rounded,
+      };
+
+  Widget _pill({
+    required IconData icon,
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: active ? SleepTheme.selected : SleepTheme.chipIdle,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: active ? SleepTheme.accentBright : SleepTheme.chipBorder,
+              width: active ? 1.4 : 1.0,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                icon,
+                size: 17,
+                color: active ? SleepTheme.accentBright : SleepTheme.dim,
+              ),
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: TextStyle(
+                  color: active ? SleepTheme.accentBright : SleepTheme.dim,
+                  fontSize: 12.5,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickSleepTimer() async {
+    // 常用档位。用户睡前最常设 15/30/60 分钟。
+    final int? minutes = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: SleepTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (BuildContext ctx) {
+        final bool hasTimer = _p.sleepTotal != null;
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 18, 20, 8),
+                child: Text(
+                  '定时关闭',
+                  style: TextStyle(
+                    color: SleepTheme.text,
+                    fontSize: 15,
+                    letterSpacing: 2,
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                child: Text(
+                  hasTimer
+                      ? '已设定 ${_p.sleepTotal!.inMinutes} 分钟，剩余 ${_p.sleepRemainingText}'
+                      : '到时间自动暂停，不影响已生成的音频',
+                  style: const TextStyle(
+                    color: SleepTheme.textDim,
+                    fontSize: 11.5,
+                    height: 1.6,
+                  ),
+                ),
+              ),
+              // 关掉定时
+              ListTile(
+                leading: Icon(
+                  Icons.timer_off_outlined,
+                  color: hasTimer ? SleepTheme.accentBright : SleepTheme.dim,
+                ),
+                title: Text(
+                  '关闭定时',
+                  style: TextStyle(
+                    color: hasTimer ? SleepTheme.text : SleepTheme.dim,
+                    fontSize: 14,
+                  ),
+                ),
+                onTap: () => Navigator.of(ctx).pop(-1),
+              ),
+              const Divider(height: 1, color: SleepTheme.chipBorder),
+              for (final int m in <int>[10, 15, 20, 30, 45, 60, 90])
+                ListTile(
+                  title: Text(
+                    '$m 分钟',
+                    style: const TextStyle(
+                      color: SleepTheme.text,
+                      fontSize: 14,
+                    ),
+                  ),
+                  trailing: _p.sleepTotal?.inMinutes == m
+                      ? const Icon(Icons.check,
+                          color: SleepTheme.accentBright, size: 18)
+                      : null,
+                  onTap: () => Navigator.of(ctx).pop(m),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (!mounted || minutes == null) return;
+    if (minutes == -1) {
+      _p.setSleepTimer(null);
+    } else {
+      _p.setSleepTimer(Duration(minutes: minutes));
+    }
+  }
+
+  // ── 播放列表 ──
+
+  void _openQueue() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const QueuePage()),
+    );
+  }
+
+  static String _fmt(Duration d) {
+    final int m = d.inMinutes;
+    final int s = d.inSeconds.remainder(60);
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+}
+
+/// 播放列表页。
+class QueuePage extends StatefulWidget {
+  const QueuePage({super.key});
+
+  @override
+  State<QueuePage> createState() => _QueuePageState();
+}
+
+class _QueuePageState extends State<QueuePage> {
+  final SleepPlayer _p = SleepPlayer.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _p.addListener(_onChanged);
+  }
+
+  @override
+  void dispose() {
+    _p.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<AudioTrack> list = _p.queue;
+
+    return Scaffold(
+      backgroundColor: SleepTheme.bg,
+      appBar: AppBar(
+        backgroundColor: SleepTheme.bg,
+        elevation: 0,
+        iconTheme: const IconThemeData(color: SleepTheme.accentBright),
+        title: Text(
+          '播放列表（${list.length}）',
+          style: const TextStyle(
+            color: SleepTheme.text,
+            fontSize: 16,
+            letterSpacing: 2,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+        actions: <Widget>[
+          if (list.isNotEmpty)
+            IconButton(
+              tooltip: '清空',
+              icon: const Icon(Icons.delete_outline_rounded, size: 21),
+              onPressed: _confirmClear,
+            ),
+        ],
+      ),
+      body: list.isEmpty
+          ? const Center(
+              child: Text(
+                '还没有生成的音频',
+                style: TextStyle(color: SleepTheme.textDim, fontSize: 13),
+              ),
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              itemCount: list.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 8),
+              itemBuilder: (BuildContext ctx, int i) {
+                final AudioTrack t = list[i];
+                final bool on = i == _p.index;
+                return Material(
+                  color: on ? SleepTheme.selected : SleepTheme.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  child: InkWell(
+                    onTap: () async {
+                      await _p.playAt(i);
+                      if (context.mounted) Navigator.of(context).pop();
+                    },
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: on
+                              ? SleepTheme.accentBright
+                              : SleepTheme.cardBorder,
+                          width: on ? 1.4 : 1.0,
+                        ),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Icon(
+                            on && _p.playing
+                                ? Icons.graphic_eq_rounded
+                                : Icons.music_note_rounded,
+                            size: 18,
+                            color: on
+                                ? SleepTheme.accentBright
+                                : SleepTheme.dim,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  '${t.modeName} · ${t.durationText}',
+                                  style: TextStyle(
+                                    color: on
+                                        ? SleepTheme.accentBright
+                                        : SleepTheme.text,
+                                    fontSize: 13.5,
+                                    fontWeight: on
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '${t.summary}　${t.createdText}　${t.sizeText}',
+                                  style: const TextStyle(
+                                    color: SleepTheme.textDim,
+                                    fontSize: 11,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '删除',
+                            icon: const Icon(Icons.close_rounded, size: 17),
+                            color: SleepTheme.dim,
+                            onPressed: () => _confirmDelete(t),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+    );
+  }
+
+  Future<void> _confirmDelete(AudioTrack t) async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: SleepTheme.surface,
+        title: const Text('删除这一段？',
+            style: TextStyle(color: SleepTheme.text, fontSize: 15)),
+        content: Text(
+          '${t.modeName} · ${t.durationText}\n${t.summary}\n\n'
+          '文件会一起删掉（${t.sizeText}），不能恢复。',
+          style: const TextStyle(
+              color: SleepTheme.dim, fontSize: 12, height: 1.7),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消',
+                style: TextStyle(color: SleepTheme.dim)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除',
+                style: TextStyle(color: Color(0xFFE0A080))),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await AudioLibrary.instance.remove(t);
+      // 删完后列表变短，原来的下标可能越界。
+      // setQueue 内部还会再 clamp 一次，这里先算个安全值。
+      final List<AudioTrack> left = AudioLibrary.instance.tracks;
+      final int safe = left.isEmpty
+          ? 0
+          : (_p.index >= left.length ? left.length - 1 : _p.index);
+      _p.setQueue(left, startIndex: safe);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _confirmClear() async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: SleepTheme.surface,
+        title: const Text('清空播放列表？',
+            style: TextStyle(color: SleepTheme.text, fontSize: 15)),
+        content: Text(
+          '会删掉全部 ${_p.queue.length} 个音频文件，'
+          '共 ${AudioLibrary.instance.totalSizeText}，不能恢复。',
+          style: const TextStyle(
+              color: SleepTheme.dim, fontSize: 12, height: 1.7),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消',
+                style: TextStyle(color: SleepTheme.dim)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('全部删除',
+                style: TextStyle(color: Color(0xFFE0A080))),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await AudioLibrary.instance.clear();
+      _p.setQueue(<AudioTrack>[]);
+      if (mounted) setState(() {});
+    }
+  }
+}

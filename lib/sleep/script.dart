@@ -86,6 +86,30 @@ class NumOption {
   /// 是否等于"关"（0 表示不插提醒这类语义）。
   bool get isOff => !isRandom && value == 0;
 
+  // ── 值相等，不是引用相等 ──
+  //
+  // 这两个方法**必须有**，否则 UI 会出一个非常迷惑的 bug：
+  //
+  //   界面上判断"哪一项被选中"用的是 `o == value`。
+  //   如果没写 ==，Dart 默认按**对象引用**比较。
+  //   而每次 setState 重建界面时，numOptions() 会 new 一批全新的
+  //   NumOption 对象，和 state 里存的那个永远不是同一个实例 ——
+  //   于是**永远判断为没选中**。
+  //
+  //   表现出来的现象就是用户说的：
+  //   "点的那一瞬间闪了一下，后面就没有了"。
+  //   闪的是点按水波纹，选中态其实一次都没生效过。
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is NumOption &&
+        other.isRandom == isRandom &&
+        other.value == value;
+  }
+
+  @override
+  int get hashCode => Object.hash(isRandom, value);
+
   @override
   String toString() => isRandom ? 'random' : '$value';
 }

@@ -1,11 +1,13 @@
-import 'dart:async';
+import 'dart:io';
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
 import '../debug/log_bus.dart';
 import 'audio_generator.dart';
+import 'audio_library.dart';
+import 'player_page.dart';
 import 'script.dart';
+import 'sleep_player.dart';
 import 'sleep_widgets.dart';
 import 'tts_synth.dart';
 
@@ -39,21 +41,19 @@ abstract class SleepModePage extends StatefulWidget {
 
 abstract class SleepModePageState<T extends SleepModePage>
     extends State<T> {
-  // ── 播放器 ──
-  final AudioPlayer player = AudioPlayer();
+  // ── 生成器 ──
+  //
+  // 注意：这里**没有** AudioPlayer。
+  // 播放统一交给全局 SleepPlayer（sleep_player.dart），
+  // 页面只负责"生成 + 入库 + 跳转到播放页"。
+  // 这样锁屏、切页面、定时关闭都不会被打断。
   final AudioGenerator gen = AudioGenerator();
 
   // ── 状态 ──
   bool generating = false;
-  bool playing = false;
   double progress = 0;
   String stage = '';
   String? errorMsg;
-  Duration audioDuration = Duration.zero;
-  Duration position = Duration.zero;
-
-  StreamSubscription<Duration>? _posSub;
-  StreamSubscription<void>? _completeSub;
 
   // ── 子类必须实现 ──
 
@@ -78,26 +78,11 @@ abstract class SleepModePageState<T extends SleepModePage>
   @override
   void initState() {
     super.initState();
-    player.setReleaseMode(ReleaseMode.stop);
-    _posSub = player.onPositionChanged.listen((Duration p) {
-      if (mounted) setState(() => position = p);
-    });
-    _completeSub = player.onPlayerComplete.listen((_) {
-      L.i('PLAY', '播放结束');
-      if (mounted) {
-        setState(() {
-          playing = false;
-          position = Duration.zero;
-        });
-      }
-    });
+    AudioLibrary.instance.load();
   }
 
   @override
   void dispose() {
-    _posSub?.cancel();
-    _completeSub?.cancel();
-    player.dispose();
     gen.cancel();
     super.dispose();
   }
@@ -109,16 +94,12 @@ abstract class SleepModePageState<T extends SleepModePage>
       gen.cancel();
       return;
     }
-    if (playing) {
-      await stopPlay();
-    }
 
     setState(() {
       generating = true;
       progress = 0;
       stage = '准备稿子…';
       errorMsg = null;
-      position = Duration.zero;
     });
 
     // 稿子是纯文本运算，瞬间完成
@@ -153,14 +134,49 @@ abstract class SleepModePageState<T extends SleepModePage>
       );
       if (!mounted) return;
 
+      // ── 存进音频库，然后跳播放页 ──
+      //
+      // 用户要求："每一次合成的音频都要保存记录下来，推送到播放列表里面"，
+      // 而且"生成之后直接就跳转到播放界面"。
+      //
+      // 所以这里不再就地播放，而是：
+      //   文件已经写进库目录（audio_generator 负责）
+      //   → 这里写一条索引记录
+      //   → 推给全局播放器
+      //   → 跳到播放页
+      final AudioTrack track = AudioTrack(
+        id: stamp,
+        fileName: '${widget.modeKey}_$stamp.wav',
+        modeKey: widget.modeKey,
+        modeName: widget.title,
+        summary: _summaryText(script.params),
+        durationMs: r.duration.inMilliseconds,
+        createdAt: DateTime.now(),
+        sizeBytes: await File(r.path).length(),
+      );
+      await AudioLibrary.instance.add(track);
+
       setState(() {
-        audioDuration = r.duration;
         generating = false;
-        playing = true;
       });
 
-      await player.play(DeviceFileSource(r.path));
-      L.i('PLAY', '开始播放 ${r.path}');
+      await SleepPlayer.instance.playNew(track);
+
+      if (!mounted) return;
+      // 跳播放页，用 pushReplacement 把配置页换掉。
+      //
+      // 为什么不是 push：
+      //   配置页用完就不需要了（参数已经变成音频存进列表）。
+      //   用 push 的话，从播放页返回会回到配置页，再生成又 push 一个播放页，
+      //   栈越叠越深，按返回要按好几次才回首页。
+      //
+      // 用 pushReplacement：播放页返回 → 直接回首页，一路到底。
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => const PlayerPage(),
+          settings: const RouteSettings(name: PlayerPage.routeName),
+        ),
+      );
     } on GenerateCancelled {
       if (mounted) setState(() => generating = false);
     } on TtsUnsupportedException catch (e) {
@@ -171,7 +187,7 @@ abstract class SleepModePageState<T extends SleepModePage>
         });
       }
     } catch (e, st) {
-      L.e('PLAY', '生成失败', e, st);
+      L.e('MODE', '生成失败', e, st);
       if (mounted) {
         setState(() {
           generating = false;
@@ -181,75 +197,32 @@ abstract class SleepModePageState<T extends SleepModePage>
     }
   }
 
-  Future<void> stopPlay() async {
-    await player.stop();
-    if (mounted) {
-      setState(() {
-        playing = false;
-        position = Duration.zero;
-      });
+  /// 把参数表压成一行，列表里显示用。
+  ///
+  /// 原始 params 是 {'停顿': '4 秒', '每侧句数': '随机 1~3', ...}，
+  /// 全塞进去太长，只挑最关键的几项。
+  static String _summaryText(Map<String, String> params) {
+    const List<String> keys = <String>['停顿', '每侧句数', '上限', '部位', '步长'];
+    final List<String> parts = <String>[];
+    for (final String k in keys) {
+      final String? v = params[k];
+      if (v == null) continue;
+      parts.add(k == '停顿' || k == '每侧句数' ? v : '$k$v');
+      if (parts.length >= 3) break;
     }
+    return parts.join(' · ');
+  }
+
+  Future<void> stopPlay() async {
+    await SleepPlayer.instance.pause();
   }
 
   // ── 共用 UI 片段 ──
 
-  /// 底部的生成 / 停止按钮。
+  /// 底部的生成按钮。
+  ///
+  /// 生成成功后会自动跳播放页，所以这里不需要"停止/播放"这类按钮了。
   Widget buildActionArea() {
-    if (playing) {
-      return Column(
-        children: <Widget>[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              Text(
-                _fmt(position),
-                style: const TextStyle(
-                  color: SleepTheme.text,
-                  fontSize: 34,
-                  fontWeight: FontWeight.w200,
-                  letterSpacing: 2,
-                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                '/ ${_fmt(audioDuration)}',
-                style: const TextStyle(color: SleepTheme.dim, fontSize: 13),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            height: 54,
-            child: ElevatedButton(
-              onPressed: stopPlay,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: SleepTheme.selected,
-                foregroundColor: SleepTheme.accentBright,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  side: const BorderSide(
-                    color: SleepTheme.accent,
-                    width: 1.1,
-                  ),
-                ),
-              ),
-              child: const Text(
-                '停 止',
-                style: TextStyle(
-                  fontSize: 15,
-                  letterSpacing: 3,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-        ],
-      );
-    }
-
     return Column(
       children: <Widget>[
         if (errorMsg != null) ...<Widget>[
@@ -357,11 +330,5 @@ abstract class SleepModePageState<T extends SleepModePage>
         ),
       ),
     );
-  }
-
-  static String _fmt(Duration d) {
-    final String m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final String s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$m:$s';
   }
 }

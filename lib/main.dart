@@ -10,6 +10,8 @@ import 'debug/heartbeat.dart';
 import 'debug/locator.dart';
 import 'debug/log_bus.dart';
 import 'debug/log_server.dart';
+import 'sleep/audio_library.dart';
+import 'sleep/sleep_player.dart';
 
 /// 入口。
 ///
@@ -51,6 +53,12 @@ void main() {
       } else {
         L.w('BOOT', '日志通道未开启（用 --dart-define=LOG_IN_RELEASE=true 打开）');
       }
+
+      // 音频库和播放器要在 runApp 之前就绪：
+      //   音频库 —— 首页要显示"已保存 N 段"，晚加载会先闪一下空列表
+      //   播放器 —— 可能在锁屏/切后台时被唤起，必须提前 init
+      await AudioLibrary.instance.load();
+      await SleepPlayer.instance.init();
 
       runApp(const BaseApp());
     },
