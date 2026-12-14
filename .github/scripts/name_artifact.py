@@ -5,15 +5,23 @@
 ----------------
 原来写在 workflow 的 `run: |` 里用 heredoc（`python3 - <<'PY' ... PY`），
 但 YAML 的缩进会让结束标记 `PY` 前面带上空格，Python 收不到内容，
-输出为空，最终文件名变成 `-1.2.1-b31.apk`（应用名丢了）。
-这个坑很难看出来，所以改成独立脚本，一次解决。
+输出为空。这个坑很难看出来，所以改成独立脚本。
+
+★ 真正让文件名变成 `-1.2.2-b31.apk` 的原因（2026-12-14 查清）
+------------------------------------------------------------
+不是 heredoc。是 **action-gh-release 上传附件时会把文件名里的非 ASCII 字符吞掉**：
+
+  · `调试基座-1.2.2-b62.apk` → 附件变成 `-1.2.2-b62.apk`（中文前缀被吃）
+  · `sleep-guide-1.2.2-b61.apk` → 附件正常（纯 ASCII）
+
+所以下面强制用 ASCII 前缀：应用名是中文时退回包名（APP_PKG），再不行用 app。
 
 用法
 ----
     python3 .github/scripts/name_artifact.py
 
 读取环境变量：
-    APP_NAME, APP_VERSION, GITHUB_RUN_NUMBER, GITHUB_WORKSPACE, GITHUB_OUTPUT
+    APP_NAME, APP_PKG, APP_VERSION, GITHUB_RUN_NUMBER, GITHUB_WORKSPACE, GITHUB_OUTPUT
 
 写到 GITHUB_OUTPUT：
     path=<绝对路径>
@@ -26,15 +34,36 @@ import shutil
 import sys
 
 
+def ascii_only(s: str) -> str:
+    """去掉空格和路径分隔符，再把非 ASCII 字符全部丢掉。
+
+    附件名必须是纯 ASCII，否则 action-gh-release 上传时会把中文吞掉，
+    文件名开头只剩一个孤零零的 `-`。
+    """
+    s = (s or "").replace(" ", "").replace("/", "_").replace("\\", "_")
+    return s.encode("ascii", "ignore").decode().strip()
+
+
 def main() -> int:
     name = (os.environ.get("APP_NAME") or "").strip()
+    art = (os.environ.get("APP_ARTIFACT") or "").strip()
+    pkg = (os.environ.get("APP_PKG") or "").strip()
     ver = (os.environ.get("APP_VERSION") or "").strip()
     run = (os.environ.get("GITHUB_RUN_NUMBER") or "").strip()
     ws = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
 
-    if not name:
-        print("[name] APP_NAME 为空，用 app 兜底", file=sys.stderr)
-        name = "app"
+    # 前缀优先级：app_identity.json 的 artifact 别名 → 应用名(ASCII) → 包名(ASCII) → app
+    safe = ascii_only(art)
+    if not safe:
+        safe = ascii_only(name)
+    if not safe and name:
+        safe = ascii_only(pkg)
+        if safe:
+            print("[name] 应用名「%s」含中文，GitHub 上传附件会吞掉非 ASCII 字符，"
+                  "改用包名 %s 当前缀" % (name, safe), file=sys.stderr)
+    if not safe:
+        print("[name] 应用名和包名都没有可用 ASCII，用 app 兜底", file=sys.stderr)
+        safe = "app"
     if not ver:
         print("[name] APP_VERSION 为空，用 0.0.0 兜底", file=sys.stderr)
         ver = "0.0.0"
@@ -42,8 +71,6 @@ def main() -> int:
         print("[name] GITHUB_RUN_NUMBER 为空，用 0 兜底", file=sys.stderr)
         run = "0"
 
-    # 文件名里不要空格（容易在 shell 里被拆开），中文保留
-    safe = name.replace(" ", "").replace("/", "_")
     fname = "%s-%s-b%s.apk" % (safe, ver, run)
 
     src = os.path.join(ws, "build", "app", "outputs", "flutter-apk",

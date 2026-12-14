@@ -146,7 +146,12 @@ jobs:
           TAG="${{ inputs.tag }}"
           if [ -z "$TAG" ]; then TAG="v${APP_VERSION}"; fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          SAFE=$(echo "$APP_NAME" | tr -d '[:space:]')
+          # 附件名必须是纯 ASCII：action-gh-release 上传时会把中文吞掉，
+          # 文件名开头只会剩一个 `-`。优先用 app_identity.json 的 artifact 别名。
+          SAFE=$(printf '%s' "$APP_ARTIFACT" | tr -cd 'A-Za-z0-9._-')
+          if [ -z "$SAFE" ]; then SAFE=$(printf '%s' "$APP_NAME" | tr -cd 'A-Za-z0-9._-'); fi
+          if [ -z "$SAFE" ]; then SAFE=$(printf '%s' "$APP_PKG" | tr -cd 'A-Za-z0-9._-'); fi
+          if [ -z "$SAFE" ]; then SAFE="app"; fi
           OUT="${SAFE}-${TAG}.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "build/$OUT"
           echo "file=build/$OUT" >> "$GITHUB_OUTPUT"

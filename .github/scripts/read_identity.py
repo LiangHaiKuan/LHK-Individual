@@ -32,6 +32,8 @@ def main():
         # 缀、判断为空等）。这个坑踩过，别改成 newline='\n' 以外的东西。
         with io.open(env_file, 'a', encoding='utf-8', newline='') as f:
             f.write('APP_NAME=%s\n' % cfg['name'])
+            # 下载包名前缀：必须是 ASCII。不填就由 name_artifact.py 退回包名。
+            f.write('APP_ARTIFACT=%s\n' % cfg.get('artifact', ''))
             f.write('APP_PKG=%s\n' % cfg['package'])
             f.write('APP_ORG=%s\n' % cfg['org'])
             f.write('APP_VERSION=%s\n' % version)
