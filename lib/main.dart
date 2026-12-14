@@ -4,30 +4,46 @@ import 'package:flutter/material.dart';
 
 import 'app/app.dart';
 import 'core/env.dart';
-import 'debug/click_tracer.dart';
-import 'debug/crash_store.dart';
-import 'debug/locator.dart';
-import 'debug/log_bus.dart';
-import 'debug/log_server.dart';
+import 'debug/debug_base.dart';
 
 /// 入口。
+///
+/// 调试模块（`lib/debug/`）现在是**独立模块**，不认识本项目的 `Env`：
+/// 名字、版本、分支、端口这些都由下面这一次 `DebugBase.start(...)` 传进去。
+/// 换项目时把这个文件夹整个拷走，改这一段参数就够了，模块里的代码一行都不用动。
 ///
 /// 顺序很重要，别调换：
 ///   1. 建 zone（兜住所有异步异常）
 ///   2. 初始化 binding
-///   3. 装日志捕获（之后所有输出都进总线）
-///   4. 把上次崩溃前留下的现场捞出来（这一步要在打印 BOOT 之前）
-///   5. 起日志服务（电脑才连得上）
-///   6. 装点击追踪 + 长按定位
-///   7. runApp
+///   3. DebugBase.start —— 装日志捕获 → 捞上次崩溃现场 → 起日志通道
+///   4. 打启动信息、runApp
 void main() {
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
-      installGlobalCapture();
 
-      // 崩溃落盘：先把上次的现场捞出来，这样第一条日志就是"上次崩在哪"
-      await CrashStore.instance.install();
+      await DebugBase.start(
+        appId: Env.appId,
+        appName: Env.displayName,
+        appVersion: Env.version,
+        buildTag: Env.buildTag,
+        branch: Env.branch,
+        modeName: Env.modeName,
+        deviceName: Env.deviceName,
+        logPortBase: Env.logPortBase,
+        logPortCount: Env.logPortCount,
+        beaconPort: Env.beaconPort,
+        beaconHosts: Env.beaconHosts,
+        // 通道总开关：debug 包默认开，release 包要开得显式传
+        enabled: Env.channelEnabled,
+        // 点击追踪：钩子装上，但 ClickTracer.enabled 默认 false（不打日志），
+        // 要去「调试」页把开关打开才会每点一下冒一行
+        installClickTracer: true,
+        // 长按定位：3 秒复制文字，5 秒输出定位
+        installLocator: true,
+        // 心跳每秒一条太吵，默认关；要就改成 true
+        // startHeartbeat: true,
+      );
 
       L.i(
         'BOOT',
@@ -35,21 +51,8 @@ void main() {
         '分支 ${Env.branch} 模式 ${Env.modeName}',
       );
       L.i('BOOT', '设备 ${Env.deviceName} · 包名 ${Env.appId}');
-
-      if (Env.channelEnabled) {
-        await LogServer.instance.start();
-
-        // 心跳日志默认关闭：每秒一条太吵，需要时到「调试」页把开关打开。
-        // （日志通道照常工作，心跳只是「证明链路活着」的可选探针）
-        // Heartbeat.instance.start();
-
-        // 点击追踪：钩子装上，但 ClickTracer.enabled 默认 false，
-        // 要打点击日志得去「调试」页打开开关
-        ClickTracer.instance.install();
-
-        // 长按定位：3 秒复制文字，5 秒输出定位
-        await WidgetLocator.instance.loadPrefs();
-        WidgetLocator.instance.install();
+      if (DebugBase.running) {
+        L.i('NET', '日志通道就绪：${DebugBase.address}（电脑跑 tools/logview.py 就能看到）');
       } else {
         L.w('BOOT', '日志通道未开启（用 --dart-define=LOG_IN_RELEASE=true 打开）');
       }
