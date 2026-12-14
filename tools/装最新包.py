@@ -67,12 +67,26 @@ def show_token_help() -> None:
     C.info("   https://github.com/%s/releases/tag/latest" % REPO)
 
 
-def main() -> int:
-    token = load_token()
-    if not token:
-        show_token_help()
-        return 1
+def _extract_apk(zip_path: str, dest_dir: str) -> str | None:
+    """从 artifact 的 zip 里找出 apk。不是 zip / 找不到就返回 None。"""
+    import shutil
+    import zipfile
+    try:
+        if os.path.isdir(dest_dir):
+            shutil.rmtree(dest_dir, ignore_errors=True)
+        os.makedirs(dest_dir, exist_ok=True)
+        with zipfile.ZipFile(zip_path) as z:
+            z.extractall(dest_dir)
+    except Exception:
+        return None
+    for root, _d, files in os.walk(dest_dir):
+        for fn in files:
+            if fn.lower().endswith(".apk"):
+                return os.path.join(root, fn)
+    return None
 
+
+def main() -> int:
     adb = C.find_adb()
     if not adb:
         C.err("找不到 adb。先运行「装adb.py」。")
@@ -83,63 +97,62 @@ def main() -> int:
         return 1
 
     C.title("从 GitHub 下最新包")
-    C.info("正在查最近一次编译成功的 build ...")
-
-    run_id = _gh_api.latest_success_run(REPO, token)
-    if not run_id:
-        C.err("查询失败。三种可能：")
-        C.info("1) 令牌没权限（要 repo 只读）")
-        C.info("2) 令牌过期了")
-        C.info("3) 网络不通（GitHub API 偶尔要梯子）")
-        C.info("")
-        C.info("手动地址：https://github.com/%s/actions" % REPO)
-        return 1
-    C.ok("build run id = %s" % run_id)
-
-    url = _gh_api.artifact_url(REPO, token, run_id)
-    if not url:
-        C.err("这个 build 没有 apk 附件（可能还在编译，或编译失败）。")
-        C.info("去看看：https://github.com/%s/actions/runs/%s" % (REPO, run_id))
-        return 1
-
+    apk = None
     tmp_zip = os.path.join(os.environ.get("TEMP", "."), "lhk_latest.zip")
     tmp_dir = os.path.join(os.environ.get("TEMP", "."), "lhk_latest")
 
-    C.info("正在下载 ...")
-    if not _gh_api.download(url, token, tmp_zip):
-        C.err("下载失败。重试一次；或改用浏览器手动下载。")
-        return 1
+    # 通道 1（首选）：公开 Release，零令牌、零配置
+    # 云端每次编译把带构建号的 apk 挂到 latest 这个公开 Release 上，
+    # 浏览器直链就能下，不用令牌、不用 config.json。
+    C.info("查公开下载页（latest）...")
+    rel = _gh_api.latest_release_apk(REPO)
+    if rel:
+        rel_name, rel_url, rel_size = rel
+        C.ok("找到公开包：%s（%.2f MB）" % (
+            rel_name, (rel_size or 0) / 1024 / 1024))
+        C.info("正在下载 ...")
+        if _gh_api.download(rel_url, "", tmp_zip):
+            apk = _extract_apk(tmp_zip, tmp_dir)
+            if not apk:
+                # Release 附件本身可能就是 apk（不是 artifact 的 zip）
+                apk = tmp_zip
+        else:
+            C.warn("公开链接下载失败，转到令牌通道。")
 
-    size = os.path.getsize(tmp_zip) / 1024 / 1024
-    C.ok("下载完成（%.2f MB）" % size)
+    # 通道 2（兜底）：令牌查 Actions artifact
+    if not apk:
+        token = load_token()
+        if not token:
+            C.err("公开通道没拿到包，本机也没有令牌。")
+            show_token_help()
+            return 1
 
-    C.info("正在解压 ...")
-    import shutil
-    import zipfile
-    try:
-        if os.path.isdir(tmp_dir):
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-        os.makedirs(tmp_dir, exist_ok=True)
-        with zipfile.ZipFile(tmp_zip) as z:
-            z.extractall(tmp_dir)
-    except Exception as e:
-        C.err("解压失败：%s" % e)
-        return 1
+        C.info("查最近一次编译成功的 build ...")
+        run_id = _gh_api.latest_success_run(REPO, token)
+        if not run_id:
+            C.err("查询失败：令牌权限 / 过期 / 网络，三种可能。")
+            C.info("手动地址：https://github.com/%s/actions" % REPO)
+            return 1
+        C.ok("build run id = %s" % run_id)
 
-    apk = None
-    for root, _d, files in os.walk(tmp_dir):
-        for f in files:
-            if f.lower().endswith(".apk"):
-                apk = os.path.join(root, f)
-                break
-        if apk:
-            break
+        url = _gh_api.artifact_url(REPO, token, run_id)
+        if not url:
+            C.err("这个 build 没有 apk 附件（还在编译或编译失败）。")
+            C.info("去看看：https://github.com/%s/actions/runs/%s" % (REPO, run_id))
+            return 1
+
+        C.info("正在下载 ...")
+        if not _gh_api.download(url, token, tmp_zip):
+            C.err("下载失败。重试一次；或浏览器手动下载。")
+            return 1
+        apk = _extract_apk(tmp_zip, tmp_dir)
 
     if not apk:
-        C.err("压缩包里没有 apk")
+        C.err("没能拿到 apk。")
         return 1
 
-    C.ok("apk：%s" % apk)
+    size_mb = os.path.getsize(apk) / 1024 / 1024
+    C.ok("下载完成：%s（%.2f MB）" % (os.path.basename(apk), size_mb))
     C.hr()
     C.info("开始安装 ...")
 

@@ -6,7 +6,6 @@ import 'app/app.dart';
 import 'core/env.dart';
 import 'debug/click_tracer.dart';
 import 'debug/crash_store.dart';
-import 'debug/heartbeat.dart';
 import 'debug/locator.dart';
 import 'debug/log_bus.dart';
 import 'debug/log_server.dart';
@@ -39,10 +38,13 @@ void main() {
 
       if (Env.channelEnabled) {
         await LogServer.instance.start();
-        // 每秒一条心跳：界面计数器在跳、电脑端日志在滚，就说明链路活着
-        Heartbeat.instance.start();
 
-        // 「每点一下就冒一行」——你最想要的那个
+        // 心跳日志默认关闭：每秒一条太吵，需要时到「调试」页把开关打开。
+        // （日志通道照常工作，心跳只是「证明链路活着」的可选探针）
+        // Heartbeat.instance.start();
+
+        // 点击追踪：钩子装上，但 ClickTracer.enabled 默认 false，
+        // 要打点击日志得去「调试」页打开开关
         ClickTracer.instance.install();
 
         // 长按定位：3 秒复制文字，5 秒输出定位
