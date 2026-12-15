@@ -132,6 +132,46 @@ class SleepPlayer extends ChangeNotifier {
     _ready = true;
 
     _player.setReleaseMode(ReleaseMode.stop);
+
+    // ── 关键：配置音频上下文，让息屏/后台也能正常切歌 ──
+    //
+    // 用户报的 bug："前几分钟能自动播下一首，屏幕一黑/过一会
+    // 播完一条就停住，得手动点下一首。"
+    //
+    // 根因：audioplayers 的 stayAwake 默认是 false。
+    // 不保持唤醒的话，设备进入休眠后 CPU 被压制、音频焦点也拿不到，
+    // setSource 之后的 resume() **静默失败**（不抛异常，就是不响）——
+    // 歌切过去了，但没声音，看起来就是"停住了"。
+    //
+    // stayAwake: true 会在这段播放期间申请一个唤醒锁，
+    // 设备不休眠，切歌和 resume 都正常。
+    //
+    // usageType 选 media（不是 notification），
+    // 系统会把它当"媒体播放"而不是"提示音"，
+    // 息屏后不会因为"提示音播完就该停"被回收。
+    await _player.setAudioContext(
+      AudioContext(
+        android: const AudioContextAndroid(
+          // 播放期间保持设备唤醒 —— 这是这个 bug 的解药
+          stayAwake: true,
+          // 媒体播放，不是通知音
+          usageType: AndroidUsageType.media,
+          contentType: AndroidContentType.music,
+          // 要音频焦点：别的 App 在放时我们会抢过来，
+          // 抢不到也能靠系统混音策略继续播
+          audioFocus: AndroidAudioFocus.gain,
+          // 用扬声器/耳机，不强制走听筒
+          isSpeakerphoneOn: false,
+        ),
+        iOS: AudioContextIOS(
+          category: AVAudioSessionCategory.playback,
+          options: const <AVAudioSessionOptions>{
+            AVAudioSessionOptions.mixWithOthers,
+          },
+        ),
+      ),
+    );
+
     // 一开始音量就是满的（1.0 = 跟随系统音量）
     await _player.setVolume(1.0);
 
@@ -212,6 +252,8 @@ class SleepPlayer extends ChangeNotifier {
   Future<void> play() async {
     final AudioTrack? t = current;
     if (t == null) return;
+    // 每次新的 play() 都重新给满重试机会
+    _resumeRetries = 0;
     try {
       final String path = await AudioLibrary.instance.pathOf(t);
 
@@ -238,6 +280,20 @@ class SleepPlayer extends ChangeNotifier {
       if (_duration.inMilliseconds == 0) _duration = t.duration;
       notifyListeners();
       L.i('PLAYER', '播放 ${t.fileName} ${t.summary}');
+
+      // ── 自动续播兜底 ──
+      //
+      // 息屏/后台时 resume() 会静默失败（不抛异常，就是不响）。
+      // 这时用户看到的是"播完一首就停住"。
+      //
+      // 这里 1.5 秒后查一次"位置有没有在动"：
+      // 没动 = resume 没生效 → 再试一次。
+      // 最多试 2 次，试完还不行就放弃（不然会疯狂重试耗电）。
+      //
+      // 判断依据用 position 而不是 playing 状态：
+      // playing 是我们自己设的（上面刚设成 true），不可信；
+      // position 只有真播起来才会往前走。
+      _scheduleResumeCheck(t.fileName);
     } catch (e) {
       L.e('PLAYER', '播放失败', e);
       _playing = false;
@@ -245,7 +301,50 @@ class SleepPlayer extends ChangeNotifier {
     }
   }
 
+  /// 续播检查的定时器。切换曲目时要把旧的取消。
+  Timer? _resumeCheck;
+
+  /// 允许最多重试几次。用完就放弃，避免疯狂重试耗电。
+  int _resumeRetries = 0;
+
+  /// 1.5 秒后检查是否真的播起来了。没动就再 resume 一次。
+  ///
+  /// 重试间隔递增（1.5s → 2.5s → 4s），最多 3 次。
+  /// 第一次最常见能救回来；后面两次是留给"系统刚息屏、还在过渡期"
+  /// 这种更麻烦的情况。
+  void _scheduleResumeCheck(String fileName, {int attempt = 0}) {
+    _resumeCheck?.cancel();
+    final int delayMs = attempt == 0
+        ? 1500
+        : attempt == 1
+            ? 2500
+            : 4000;
+    _resumeCheck = Timer(Duration(milliseconds: delayMs), () async {
+      // 这期间已经切歌了，这个检查就作废
+      if (current?.fileName != fileName) return;
+      // 用户主动暂停了，不要抢回来
+      if (!_playing) return;
+      if (_position > Duration.zero) return; // 在走了，没问题
+
+      ++_resumeRetries;
+      L.w('PLAYER',
+          '位置还是 0（第 $_resumeRetries 次检查），可能是息屏后 resume 没生效，重试');
+      try {
+        await _player.resume();
+      } catch (e) {
+        L.e('PLAYER', '重试 resume 失败', e);
+      }
+      if (_resumeRetries < 3) {
+        _scheduleResumeCheck(fileName, attempt: attempt + 1);
+      } else {
+        L.w('PLAYER', '重试 3 次还是没播起来，放弃');
+        _resumeRetries = 0;
+      }
+    });
+  }
+
   Future<void> pause() async {
+    _resumeCheck?.cancel();
     await _player.pause();
     _playing = false;
     notifyListeners();
@@ -530,6 +629,8 @@ class SleepPlayer extends ChangeNotifier {
   @override
   void dispose() {
     _sleepTimer?.cancel();
+    _fadeTimer?.cancel();
+    _resumeCheck?.cancel();
     _player.dispose();
     super.dispose();
   }

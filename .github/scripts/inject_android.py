@@ -58,6 +58,29 @@ def main():
         s = s.replace('<application', perms + '\n    <application', 1)
         log('已注入网络权限')
 
+    # ── 1.1 唤醒锁 + 后台播放权限 ──
+    #
+    # 为什么需要 WAKE_LOCK：
+    #
+    #   睡眠 APP 的播放器在修复"息屏后播完一首就停住"时，
+    #   给 audioplayers 设了 stayAwake: true（播放期间不让设备休眠）。
+    #   但 Android 上拿唤醒锁必须有 WAKE_LOCK 权限，
+    #   没有权限的话 stayAwake 就是个空设置，设备照样休眠 ——
+    #   然后 resume() 静默失败，看起来就是"卡住不切歌"。
+    #
+    # FOREGROUND_SERVICE（Android 9+）让播放能在后台活更久；
+    # FOREGROUND_SERVICE_MEDIA_PLAYBACK（Android 14+）是为了
+    # 满足新版本对"媒体类前台服务"的细分要求。
+    # 这两个不会弹权限窗口（不是运行时权限），只是让系统知道用途。
+    extra_perms = (
+        '    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n'
+        '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n'
+        '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>\n'
+    )
+    if 'android.permission.WAKE_LOCK' not in s:
+        s = s.replace('<application', extra_perms + '\n    <application', 1)
+        log('已注入 WAKE_LOCK / 前台服务权限')
+
     # ── 1.2 TTS 服务查询（Android 11+ 必须声明）──
     #
     # flutter_tts 的官方文档明确要求：targetSdk 30+ 的 App 想在 Android 11+

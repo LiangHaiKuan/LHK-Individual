@@ -246,6 +246,87 @@ def main() -> int:
     chk("换了文件 → 重载", need_reload('a.wav', 'b.wav') is True)
     chk("第一次播（没加载过）→ 重载", need_reload(None, 'a.wav') is True)
 
+    # ══════════════ 十、息屏续播（用户报的 bug）══════════════
+    print("\n[十] 息屏续播：resume 静默失败要自动重试")
+
+    class FakeSystem:
+        """模拟"息屏后 resume 第一次不生效"的场景。"""
+
+        def __init__(self, fail_until=1):
+            self.fail_until = fail_until  # 前几次 resume 失败
+            self.resume_calls = 0
+            self.playing = False
+
+        def resume(self):
+            self.resume_calls += 1
+            if self.resume_calls > self.fail_until:
+                self.playing = True
+
+    def play_with_retry(sys_obj, max_retries=3):
+        """复现 _scheduleResumeCheck 的重试逻辑。"""
+        sys_obj.resume()
+        if sys_obj.playing:
+            return True
+        for _ in range(max_retries):
+            sys_obj.resume()
+            if sys_obj.playing:
+                return True
+        return False
+
+    # 第一次就成功（正常情况）
+    s = FakeSystem(fail_until=0)
+    chk("正常情况：第一次 resume 就播起来", play_with_retry(s) is True)
+    chk("正常情况只调了一次 resume", s.resume_calls == 1,
+        f"实际 {s.resume_calls} 次")
+
+    # 第一次失败，重试成功（息屏后的典型情形）
+    s = FakeSystem(fail_until=1)
+    chk("息屏后第一次失败，重试后成功", play_with_retry(s) is True)
+    chk("重试了一次（共 2 次 resume）", s.resume_calls == 2,
+        f"实际 {s.resume_calls} 次")
+
+    # 连续失败 2 次，第 3 次成功
+    s = FakeSystem(fail_until=2)
+    chk("连续失败 2 次后成功", play_with_retry(s, max_retries=3) is True)
+
+    # 一直失败：要在有限次后放弃（不能死循环）
+    s = FakeSystem(fail_until=999)
+    result = play_with_retry(s, max_retries=3)
+    chk("一直失败 → 放弃（不死循环）", result is False)
+    chk("总共只调了 4 次 resume（1 + 3 次重试）",
+        s.resume_calls == 4, f"实际 {s.resume_calls} 次")
+
+    # ══════════════ 十一、音频上下文（息屏不中断的配置）══════════════
+    print("\n[十一] 音频上下文配置：这几个参数缺一不可")
+
+    # 真读源文件来验，不是自己写个字典糊弄自己
+    import io as _io, os as _os
+
+    root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), '..', '..'))
+    player_dart = _io.open(
+        _os.path.join(root, 'lib', 'sleep', 'sleep_player.dart'),
+        encoding='utf-8').read()
+    inject_py = _io.open(
+        _os.path.join(root, '.github', 'scripts', 'inject_android.py'),
+        encoding='utf-8').read()
+
+    chk("sleep_player.dart 里设了 stayAwake: true",
+        'stayAwake: true' in player_dart,
+        "这一条不成立，就是用户报的「播完一首停住」")
+    chk("sleep_player.dart 里 usageType = media",
+        'AndroidUsageType.media' in player_dart)
+    chk("sleep_player.dart 里 audioFocus = gain",
+        'AndroidAudioFocus.gain' in player_dart)
+    chk("sleep_player.dart 里真的调了 setAudioContext",
+        'setAudioContext(' in player_dart)
+    chk("inject_android.py 里注入 WAKE_LOCK 权限",
+        'android.permission.WAKE_LOCK' in inject_py,
+        "没有这个权限，stayAwake: true 拿不到唤醒锁，等于没设")
+    chk("sleep_player.dart 里有自动重试 resume 的代码",
+        '_scheduleResumeCheck' in player_dart)
+    chk("自动重试有上限（不能无限重试）",
+        '_resumeRetries < 3' in player_dart)
+
     # ══════════════ 结论 ══════════════
     print("\n" + "=" * 66)
     if fails:
@@ -254,6 +335,7 @@ def main() -> int:
             print("  -", f)
         return 1
     print("结论：播放列表 / 循环 / 定时 / 状态机 全部正确。")
+    print("      息屏续播：stayAwake + WAKE_LOCK + 自动重试 三层保护。")
     return 0
 
 
